@@ -3604,7 +3604,7 @@ const NAV = [
   // 결제도 자주 본다. 광고 수익 옆으로 꺼냈다(사용자 지시, 2026-10-15). 두 메뉴 옆에 오늘 금액을 붙인다(navToday).
   { id: "purchases", label: "결제", today: "pay" },
   { label: "같이하기", items: [["versus", "현황"], ["versusset", "설정"]] },
-  { label: "회원", items: [["players", "회원 목록"], ["rewards", "보상"],
+  { label: "회원", items: [["players", "회원 목록"], ["visitors", "일자별 접속"], ["rewards", "보상"],
                           ["special", "특별 계정"], ["admins", "관리 계정"]] },
   { label: "기록", items: [["events", "앱 사용 기록"], ["audit", "관리 기록"]] },
   // 월간 패스는 131·134가 있어야 열린다. 2026-10-22에 운영에도 들어간 것을 확인하고
@@ -3909,6 +3909,60 @@ async function editPassMonth(month) {
  * 앱도 스무 개가 아니면 그 테마를 버리고 기본 색을 쓴다. 여기서도 같은 기준으로 막는다.
  */
 let ADMINS = [], ADMINS_ERR = null;
+
+// 일자별 접속(153, 2026-12-01 사용자 요청). 앱이 켜질 때 남는 app_open으로 센다.
+// 회원 목록에는 플랫폼과 접속한 날이 없어, 광고 표에 iOS가 있어도 누가 켰는지 안 보였다.
+// events는 밤 정리가 지우므로 남아 있는 날만 보인다.
+let VISIT_DAYS = [], VISIT_DAYS_ERR = null, VISIT_DAY = null, VISITORS = [], VISITORS_ERR = null;
+
+async function loadVisitors() {
+  VISIT_DAYS_ERR = null; VISITORS_ERR = null;
+  try { VISIT_DAYS = (await rpc("admin_visitor_days", { p_days: 31 })) || []; }
+  catch (e) { VISIT_DAYS_ERR = e; VISIT_DAYS = []; }
+  if (!VISIT_DAY) VISIT_DAY = kstDate(0);
+  try { VISITORS = (await rpc("admin_daily_visitors", { p_day: VISIT_DAY })) || []; }
+  catch (e) { VISITORS_ERR = e; VISITORS = []; }
+}
+
+function visitorsTab() {
+  const today = kstDate(0);
+  const dayLabel = (d) => `${dayWithWeekday(d)}${d === today ? ' <span class="pill today">오늘</span>' : ""}`;
+  const dayBody = VISIT_DAYS_ERR
+    ? loadFail("일자별 접속을 불러오지 못했습니다.", VISIT_DAYS_ERR, "153_admin_daily_visitors.sql")
+    : VISIT_DAYS.length ? `<div class="muted" style="font-size:12.5px;margin-bottom:6px">앱을 켤 때 남는 기록으로 셉니다.
+        인터넷 없이 켠 것은 빠지고, 시험 계정은 숫자에서 뺍니다. 날짜를 누르면 그날 회원이 위 표에 나옵니다.</div>
+      <div class="table-scroll"><table class="tbl"><thead><tr>
+        <th>날짜</th><th class="num">접속</th><th class="num">iOS</th><th class="num">AOS</th><th class="num">신규</th>
+      </tr></thead><tbody>${VISIT_DAYS.map((d) => `<tr>
+        <td class="nowrap">${d.day === VISIT_DAY
+          ? `<b>${dayLabel(d.day)}</b> <span class="pill warn">보는 중</span>`
+          : `<button class="plink" data-visitday="${esc(d.day)}">${dayLabel(d.day)}</button>`}</td>
+        <td class="num">${fmt(d.total)}</td><td class="num">${fmt(d.ios)}</td>
+        <td class="num">${fmt(d.android)}</td><td class="num">${fmt(d.new_users)}</td>
+      </tr>`).join("")}</tbody></table></div>`
+    : '<div class="empty">접속 기록이 없습니다</div>';
+
+  const whoBody = VISITORS_ERR
+    ? loadFail("그날 접속한 회원을 불러오지 못했습니다.", VISITORS_ERR, "153_admin_daily_visitors.sql")
+    : VISITORS.length ? `<div class="table-scroll"><table class="tbl"><thead><tr>
+        <th>닉네임</th><th>플랫폼</th><th>앱 버전</th><th>처음 켬</th><th>마지막 켬</th><th class="num">켠 횟수</th><th></th>
+      </tr></thead><tbody>${VISITORS.map((r) => `<tr>
+        <td><button class="plink" data-member="${esc(r.profile_id)}">${esc(r.username || String(r.profile_id).slice(0, 8))}</button></td>
+        <td>${esc(PLATFORM_NAMES[r.platform] || r.platform || "—")}</td>
+        <td class="nowrap">${esc(r.app_version || "—")}</td>
+        <td class="nowrap">${esc(fmtTime(r.first_at))}</td>
+        <td class="nowrap">${esc(fmtTime(r.last_at))}</td>
+        <td class="num">${fmt(r.opens)}</td>
+        <td class="nowrap">${r.is_new ? '<span class="pill today">신규</span>' : ""}${r.is_test ? ' <span class="pill dim">시험</span>' : ""}</td>
+      </tr>`).join("")}</tbody></table></div>`
+    : '<div class="empty">이날 앱을 켠 회원이 없습니다</div>';
+
+  const people = new Set(VISITORS.filter((r) => !r.is_test).map((r) => r.profile_id)).size;
+  // 고른 날의 회원을 위에 둔다. 날짜 목록이 한 달치라 아래에 두면 누를 때마다 한참 내려가야 했다.
+  return sec("visitors.who", `${esc(dayWithWeekday(VISIT_DAY || today))} 접속한 회원`, whoBody,
+             { open: true, note: VISITORS_ERR ? "" : `${fmt(people)}명` })
+       + sec("visitors.days", "날마다 접속한 회원 수", dayBody, { open: true });
+}
 
 async function loadAdmins() {
   ADMINS_ERR = null;
@@ -7635,7 +7689,8 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
     ${TAB === "server" ? serverTab(serverErr) : ""}
     ${TAB === "pass" ? passTab() : ""}
     ${TAB === "admins" ? adminsTab() : ""}
-    ${TAB === "special" ? specialAccountsTab() : ""}`;
+    ${TAB === "special" ? specialAccountsTab() : ""}
+    ${TAB === "visitors" ? visitorsTab() : ""}`;
 
   // 0뿐인 줄·칸·카드를 숨기고, 붙는 하위 탭이 머리 아래에 오게 머리 높이를 알린다(2026-10-08).
   pruneZeros($("#app"));
@@ -8004,6 +8059,11 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
     });
   }
 
+  if (TAB === "visitors") {
+    document.querySelectorAll("[data-visitday]").forEach((b) => {
+      b.onclick = async () => { VISIT_DAY = b.dataset.visitday; await refresh(); };
+    });
+  }
   if (TAB === "admins" || TAB === "special") {
     document.querySelectorAll("[data-adminadd]").forEach((b) => { b.onclick = () => addAdmin(); });
     document.querySelectorAll("[data-adminoff]").forEach((b) => {
@@ -8298,6 +8358,7 @@ async function boot() {
   }
   if (TAB === "pass") await loadPassAdmin();
   if (TAB === "admins") await loadAdmins();
+  if (TAB === "visitors") await loadVisitors();
   // 특별 계정 화면은 네 명단을 한자리에 그린다. 넷 다 받아야 한다.
   if (TAB === "special") { await loadAdmins(); await loadTestAccounts(); await loadSwitchers(); }
   // 회원 줄 메뉴가 「서버 전환 허용」과 「풀기」를 고르려면 명단이 있어야 한다.
