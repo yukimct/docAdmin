@@ -35,7 +35,7 @@ export const MISSION_DEFAULTS = [
   "target": 1,
   "coins": 15,
   "order": 40,
-  "on": true
+  "on": false
  },
  {
   "id": "d_perfect1",
