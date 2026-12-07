@@ -1319,6 +1319,154 @@ async function loadAdmob() {
   ADMOB_UNIT = unit || [];
 }
 
+// ============================================================ 스토어 매출(154)
+// 두 스토어의 판매를 Edge Function store-sales-sync가 6시간마다 받아 store_sales에 쌓는다.
+// 개발자 계정에 걸린 모든 앱이 들어온다. 앱 목록은 적어 두지 않는다. 앱이 늘면 줄이 저절로 생긴다(사용자 요청, 2026-12-07).
+// 금액은 스토어가 준 통화 그대로 저장되고, 받을 때의 공개 환율로 계산한 원화(amount_krw)로 합친다. 원화는 추정이다.
+// App Store 날짜는 Apple 보고 기준(미국 태평양 시간)이고 하루 늦게 나온다. Play 날짜는 주문 결제일이다.
+const STORE_LABEL = { app_store: "App Store", google_play: "Google Play" };
+const STORE_COLORS = { app_store: "#7aa2f7", google_play: "#17b3a8" };
+const SALE_KIND_LABEL = { app: "유료 앱", iap: "앱 안 결제", subscription: "구독" };
+/** 일자별 표와 그래프가 보는 날 수. */
+const SALES_DAYS = 60;
+let SALES = [], SALES_SYNC = [], SALES_ERR = null;
+
+async function loadStoreSales() {
+  SALES_ERR = null;
+  const [rows, sync] = await Promise.all([
+    rpc("admin_store_sales", { p_days: 3650 }).catch((e) => { SALES_ERR = e; return []; }),
+    rpc("admin_store_sales_sync", {}).catch(() => []),
+  ]);
+  SALES = rows || [];
+  SALES_SYNC = sync || [];
+}
+
+const won = (v) => moneyText("KRW", v);
+
+/** 줄 묶음의 합. 원화는 판매액에서 환불액을 뺀 값이다. 환율을 못 받은 줄은 원화에서 빠지고 따로 센다. */
+function salesSum(rows) {
+  const t = { krw: 0, units: 0, refunds: 0, app_store: 0, google_play: 0, noRate: 0 };
+  for (const r of rows) {
+    const k = Number(r.amount_krw || 0);
+    t.krw += k;
+    t.units += Number(r.units || 0);
+    t.refunds += Number(r.refunds || 0);
+    t[r.store] = (t[r.store] || 0) + k;
+    if (r.amount_krw == null) t.noRate++;
+  }
+  return t;
+}
+
+/** 묶는 열쇠마다 합을 낸다. [keyOf]가 열쇠, [label]이 첫 줄로 보일 값들이다. */
+function salesGroups(rows, keyOf, label) {
+  const m = new Map();
+  for (const r of rows) {
+    const k = keyOf(r);
+    const g = m.get(k) || { ...label(r), rows: [] };
+    g.rows.push(r);
+    m.set(k, g);
+  }
+  return [...m.values()].map((g) => ({ ...g, t: salesSum(g.rows) })).sort((a, b) => b.t.krw - a.t.krw);
+}
+
+function storeSyncCards() {
+  const stores = ["app_store", "google_play"];
+  return `<div class="cards">${stores.map((id) => {
+    const s = SALES_SYNC.find((x) => x.store === id);
+    if (!s) return `<div class="card"><div class="label">${STORE_LABEL[id]} 동기화</div>
+      <div class="value" style="font-size:18px">아직 안 돌았음</div>
+      <div class="muted" style="font-size:12px;margin-top:4px">6시간마다 돕니다</div></div>`;
+    return `<div class="card"><div class="label">${STORE_LABEL[id]} 동기화</div>
+      <div class="value" style="font-size:18px">${s.ok ? "정상" : "확인 필요"}</div>
+      <div class="muted" style="font-size:12px;margin-top:4px">${esc(fmtDateTime(s.ran_at))} · ${fmt(s.rows)}줄</div>
+      ${s.ok ? "" : `<div style="font-size:12px;margin-top:4px;color:#d9534f">${esc(s.detail)}</div>`}</div>`;
+  }).join("")}</div>`;
+}
+
+function storeTab() {
+  if (SALES_ERR) return loadFail("스토어 매출을 불러오지 못했습니다.", SALES_ERR, "154_store_sales.sql · Edge Function store-sales-sync");
+  const today = kstDate(0);
+  const month = today.slice(0, 7);
+  const first = new Date(today.slice(0, 8) + "01T00:00:00Z");
+  first.setUTCMonth(first.getUTCMonth() - 1);
+  const prevMonth = first.toISOString().slice(0, 7);
+  const day = (r) => String(r.day);
+  const cards = [
+    ["어제", salesSum(SALES.filter((r) => day(r) === kstDate(-1))), "App Store는 하루 늦게 채워집니다"],
+    ["최근 7일", salesSum(SALES.filter((r) => day(r) >= kstDate(-7))), ""],
+    ["이번 달", salesSum(SALES.filter((r) => day(r).startsWith(month))), month],
+    ["지난달", salesSum(SALES.filter((r) => day(r).startsWith(prevMonth))), prevMonth],
+    ["전체", salesSum(SALES), ""],
+  ];
+  const since = SALES.reduce((a, r) => (!a || day(r) < a ? day(r) : a), null);
+  if (since) cards[4][2] = `${since}부터`;
+  const split = (t) => `<div class="muted" style="font-size:12px;margin-top:4px">App Store ${won(t.app_store)} · Play ${won(t.google_play)}</div>
+    <div class="muted" style="font-size:12px">판매 ${fmt(t.units)} · 환불 ${fmt(t.refunds)}${t.noRate ? ` · 환율 없는 줄 ${fmt(t.noRate)}` : ""}</div>`;
+  const last = SALES.reduce((a, r) => (!a || r.updated_at > a ? r.updated_at : a), null);
+
+  const head = `<div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">
+      두 스토어 판매 보고서에서 받은 <b>매출 추정치</b>입니다. 6시간마다 새로 받습니다${last ? ` · 마지막으로 받은 시각 ${esc(fmtDateTime(last))}` : ""}.<br>
+      원화는 받을 때의 공개 환율로 계산한 값이고, 세금을 뺀 상품 가격 기준입니다. <b>실제 지급액은 스토어 정산 보고서와 다릅니다.</b></div>`;
+  if (!SALES.length) {
+    return head + storeSyncCards() + `<div class="empty">아직 받은 판매가 없습니다. 위 동기화 칸에 「확인 필요」가 있으면 그 이유를 먼저 풀어야 합니다</div>`;
+  }
+
+  const days = Array.from({ length: SALES_DAYS }, (_, i) => kstDate(i - (SALES_DAYS - 1)));
+  const byDay = new Map();
+  for (const r of SALES) {
+    const d = day(r);
+    const a = byDay.get(d) || { day: d, app_store: 0, google_play: 0, units: 0, refunds: 0 };
+    a[r.store] += Number(r.amount_krw || 0);
+    a.units += Number(r.units || 0);
+    a.refunds += Number(r.refunds || 0);
+    byDay.set(d, a);
+  }
+  const chart = moneyBars(days, ["app_store", "google_play"].map((id) => ({
+    name: STORE_LABEL[id], color: STORE_COLORS[id], values: days.map((d) => Math.round(byDay.get(d)?.[id] || 0)),
+  })), 180, won);
+
+  const from28 = kstDate(-27);
+  const apps = salesGroups(SALES, (r) => `${r.store}|${r.app_id}`, (r) => ({ store: r.store, name: r.app_name || r.app_id }));
+  const appTable = `<div class="table-scroll"><table style="min-width:620px">
+    <thead><tr><th>앱</th><th>스토어</th><th class="num">최근 28일</th><th class="num">전체</th><th class="num">판매</th><th class="num">환불</th></tr></thead>
+    <tbody>${apps.map((g) => `<tr><td>${esc(g.name)}</td><td>${STORE_LABEL[g.store] || esc(g.store)}</td>
+      <td class="num">${won(salesSum(g.rows.filter((r) => day(r) >= from28)).krw)}</td>
+      <td class="num"><b>${won(g.t.krw)}</b></td><td class="num">${fmt(g.t.units)}</td><td class="num">${fmt(g.t.refunds)}</td></tr>`).join("")}</tbody></table></div>`;
+
+  const products = salesGroups(SALES, (r) => `${r.store}|${r.app_id}|${r.product}|${r.kind}`,
+    (r) => ({ store: r.store, app: r.app_name || r.app_id, product: r.product || "(앱 구매)", kind: r.kind }));
+  const productTable = `<div class="table-scroll"><table style="min-width:680px">
+    <thead><tr><th>상품</th><th>종류</th><th>앱</th><th>스토어</th><th class="num">전체</th><th class="num">판매</th><th class="num">환불</th></tr></thead>
+    <tbody>${products.map((g) => `<tr><td class="nowrap">${esc(g.product)}</td><td>${SALE_KIND_LABEL[g.kind] || esc(g.kind)}</td>
+      <td>${esc(g.app)}</td><td>${STORE_LABEL[g.store] || esc(g.store)}</td>
+      <td class="num"><b>${won(g.t.krw)}</b></td><td class="num">${fmt(g.t.units)}</td><td class="num">${fmt(g.t.refunds)}</td></tr>`).join("")}</tbody></table></div>`;
+
+  const countries = salesGroups(SALES, (r) => r.country || "?", (r) => ({ country: r.country || "?" }));
+  const countryTable = `<div class="table-scroll"><table style="min-width:420px">
+    <thead><tr><th>나라</th><th class="num">전체</th><th class="num">판매</th><th class="num">환불</th></tr></thead>
+    <tbody>${moreRows("salesCountry", countries.map((g) => `<tr><td>${esc(g.country)}</td>
+      <td class="num"><b>${won(g.t.krw)}</b></td><td class="num">${fmt(g.t.units)}</td><td class="num">${fmt(g.t.refunds)}</td></tr>`))}</tbody></table></div>${moreBar("salesCountry", countries.length)}`;
+
+  const dailyRows = [...byDay.values()].filter((a) => a.day >= days[0]).sort((a, b) => (a.day < b.day ? 1 : -1));
+  const dailyTable = `<div class="table-scroll"><table style="min-width:560px">
+    <thead><tr><th>날짜</th><th class="num">합계</th><th class="num">App Store</th><th class="num">Google Play</th><th class="num">판매</th><th class="num">환불</th></tr></thead>
+    <tbody>${moreRows("salesDaily", dailyRows.map((a) => `<tr><td class="nowrap">${esc(dayWithWeekday(a.day))}</td>
+      <td class="num"><b>${won(a.app_store + a.google_play)}</b></td>
+      <td class="num">${a.app_store ? won(a.app_store) : '<span class="muted">—</span>'}</td>
+      <td class="num">${a.google_play ? won(a.google_play) : '<span class="muted">—</span>'}</td>
+      <td class="num">${fmt(a.units)}</td><td class="num">${fmt(a.refunds)}</td></tr>`))}</tbody></table></div>${moreBar("salesDaily", dailyRows.length)}`;
+
+  return head + storeSyncCards() + `
+    <div class="cards">${cards.map(([label, t, note]) => `
+      <div class="card"><div class="label">${label} 매출</div><div class="value">${won(t.krw)}</div>
+        ${note ? `<div class="muted" style="font-size:12px;margin-top:2px">${esc(note)}</div>` : ""}${split(t)}</div>`).join("")}</div>
+    ${sec("store.chart", `일자별 매출 · 최근 ${SALES_DAYS}일`, chart, { open: true })}
+    ${sec("store.apps", "앱별", appTable, { open: true, note: `${fmt(apps.length)}줄` })}
+    ${sec("store.products", "상품별", productTable, { open: true, note: `${fmt(products.length)}줄` })}
+    ${sec("store.countries", "나라별", countryTable, { note: `${fmt(countries.length)}개 나라` })}
+    ${sec("store.daily", `일자별 표 · 최근 ${SALES_DAYS}일`, dailyTable, { open: true, note: `${fmt(dailyRows.length)}일` })}`;
+}
+
 /** AdMob 형식 값(banner, rewarded_interstitial ...)을 사람이 읽는 말로. */
 const AD_FORMAT_LABEL = {
   banner: "배너",
@@ -1368,7 +1516,8 @@ function niceMax(v) {
  * 선 그래프(lineChart)와 같은 마크업·말풍선(lcShow)을 쓴다. 기둥은 lineChart의 점과 같은 자리에 선다.
  * 수익이 하루에 몰리면 선 그래프에서는 나머지 날이 바닥에 깔려 안 보였다. 막대는 작은 날도 기둥으로 남는다.
  */
-function moneyBars(labels, series, height = 180) {
+/** [money]는 금액 글자를 만드는 함수다. 광고 수익은 달러, 스토어 매출은 원으로 그린다. */
+function moneyBars(labels, series, height = 180, money = usdText) {
   series = series.filter((sr) => sr.values.some((v) => Number(v) > 0));
   const n = labels.length;
   if (!series.length || !n) return EMPTY_LINE;
@@ -1382,7 +1531,7 @@ function moneyBars(labels, series, height = 180) {
   const py = (v) => +((y(v) / H) * 100).toFixed(2);
   const base = py(0);
 
-  const yTicks = [0, 0.5, 1].map((f) => ({ top: py(max * f), text: usdText(max * f) }));
+  const yTicks = [0, 0.5, 1].map((f) => ({ top: py(max * f), text: money(max * f) }));
   const grid = yTicks.map((t) => `<i class="lc-gl" style="top:${t.top}%"></i>`).join("");
   const widest = yTicks.reduce((a, t) => (t.text.length > a.length ? t.text : a), "");
   const yAxis = `<b>${esc(widest)}</b>` + yTicks.map((t) => `<span style="top:${t.top}%">${esc(t.text)}</span>`).join("");
@@ -1401,7 +1550,7 @@ function moneyBars(labels, series, height = 180) {
     }).join("");
     // 아주 작은 날도 보이게 기둥 높이는 최소 2px
     return `<div class="db-col" style="left:${px(i)}%;width:${colW};top:min(${py(t)}%, calc(${base}% - 2px));bottom:${(100 - base).toFixed(2)}%"
-      title="${esc(`${dayWithWeekday(d)} ${usdText(t)}`)}">${segs}</div>`;
+      title="${esc(`${dayWithWeekday(d)} ${money(t)}`)}">${segs}</div>`;
   }).join("");
 
   const tickAt = lcTicks(n), lastJ = tickAt.length - 1;
@@ -1477,6 +1626,34 @@ function admobUnitGroups() {
   }
   // 요청이 많은 조합을 위에 둔다.
   return [...m.values()].sort((a, b) => b.req - a.req);
+}
+
+/**
+ * 앱별 광고 수익. 앱이 셋, 플랫폼별로 여섯으로 늘 예정이라 넣었다(사용자 요청, 2026-12-07).
+ * 앱 이름은 AdMob이 준 표시 이름 그대로다. 목록을 적어 두지 않아 새 앱도 저절로 줄이 생긴다.
+ */
+function admobAppSection() {
+  const from7 = kstDate(-6), from28 = kstDate(-27);
+  const m = new Map();
+  for (const r of ADMOB) {
+    const key = `${r.app}|${r.platform}`;
+    const a = m.get(key) || { app: r.app || "(이름 없음)", platform: r.platform, d7: 0, d28: 0, all: 0, imp28: 0 };
+    const e = Number(r.earnings_micros || 0), d = String(r.day);
+    a.all += e;
+    if (d >= from28) { a.d28 += e; a.imp28 += Number(r.impressions || 0); }
+    if (d >= from7) a.d7 += e;
+    m.set(key, a);
+  }
+  const rows = [...m.values()].sort((a, b) => b.d28 - a.d28 || b.all - a.all);
+  if (!rows.length) return "";
+  const apps = new Set(rows.map((r) => r.app)).size;
+  const body = `<div class="table-scroll"><table style="min-width:600px">
+    <thead><tr><th>앱</th><th>플랫폼</th><th class="num">최근 7일</th><th class="num">최근 28일</th>
+      <th class="num">28일 노출</th><th class="num">전체</th></tr></thead>
+    <tbody>${rows.map((a) => `<tr><td>${esc(a.app)}</td><td>${esc(a.platform)}</td>
+      <td class="num">${usd(a.d7)}</td><td class="num"><b>${usd(a.d28)}</b></td>
+      <td class="num">${fmt(a.imp28)}</td><td class="num">${usd(a.all)}</td></tr>`).join("")}</tbody></table></div>`;
+  return sec("admob.apps", "앱별 예상 수익", body, { open: true, note: `앱 ${fmt(apps)}개 · ${fmt(rows.length)}줄` });
 }
 
 /** 광고 종류별 섹션. 표 둘과 일치율 추이 그래프 하나. */
@@ -1796,6 +1973,7 @@ function admobBody(err) {
       { name: "Android", color: ADMOB_COLORS.Android, values: days.map((d) => val(d, "Android")) },
       { name: "iOS", color: ADMOB_COLORS.iOS, values: days.map((d) => val(d, "iOS")) },
     ]), { open: true })}
+    ${admobAppSection()}
     ${admobUnitSection()}
     ${sec("admob.daily", `일자별 표 · 최근 ${ADMOB_DAYS}일`, table, { open: true, note: `${fmt(rows.length)}일` })}
     ${payoutSection(by)}`;
@@ -3603,6 +3781,8 @@ const NAV = [
   { id: "admob", label: "광고 수익", today: "admob" },
   // 결제도 자주 본다. 광고 수익 옆으로 꺼냈다(사용자 지시, 2026-10-15). 두 메뉴 옆에 오늘 금액을 붙인다(navToday).
   { id: "purchases", label: "결제", today: "pay" },
+  // 두 스토어 판매 보고서. 모든 앱을 같이 본다(154, 사용자 요청, 2026-12-07).
+  { id: "store", label: "스토어 매출" },
   { label: "같이하기", items: [["versus", "현황"], ["versusset", "설정"]] },
   { label: "회원", items: [["players", "회원 목록"], ["visitors", "일자별 접속"], ["rewards", "보상"],
                           ["special", "특별 계정"], ["admins", "관리 계정"]] },
@@ -7679,6 +7859,7 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
     ${TAB === "rewards" ? rewardsTable() + rewardsGrantsSection() : ""}
     ${TAB === "purchases" ? purchasesTab(payErr) : ""}
     ${TAB === "admob" ? admobTab(ADMOB_ERR) : ""}
+    ${TAB === "store" ? storeTab() : ""}
     ${TAB === "versus" ? versusTab(vsErr) : ""}
     ${TAB === "versusset" ? versusSetupTab() : ""}
     ${TAB === "anomaly" ? anomalyTab() : ""}
@@ -8343,6 +8524,7 @@ async function boot() {
   const nerr = TAB === "notices" ? await loadNotices() : null;
   const perr2 = TAB === "purchases" ? await loadPurchases() : null;
   if (TAB === "admob") await loadAdmob();
+  if (TAB === "store") await loadStoreSales();
   if (TAB === "players") await Promise.all([loadPayTotals(), loadAppVersions(), loadCountries()]);
   // 업데이트 탭의 빌드 번호 옆 버전도 같은 기록에서 찾는다.
   if (TAB === "update") await loadAppVersions();
