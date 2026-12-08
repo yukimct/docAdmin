@@ -1467,6 +1467,99 @@ function storeTab() {
     ${sec("store.daily", `일자별 표 · 최근 ${SALES_DAYS}일`, dailyTable, { open: true, note: `${fmt(dailyRows.length)}일` })}`;
 }
 
+// ============================================================ 서버 사용량(155)
+// 이 서버의 사용량을 Edge Function server-usage-sync가 6시간마다 세어 server_usage에 쌓는다(사용자 요청, 2026-12-08).
+// Supabase 대시보드의 Usage 화면을 주는 공개 API가 없어서, 서버 안에서 셀 수 있는 것만 센다.
+// Free 플랜 한도는 조직 단위라 운영과 개발 두 서버의 합에 걸린다. 여기 숫자는 이 서버 것만이다.
+/** Free 플랜 한도. 바뀌면 여기 한 곳만 고친다. 디스크는 서버가 알려 준 크기를 쓴다. */
+const FREE_LIMITS = { db: 500 * 1024 * 1024, storage: 1024 * 1024 * 1024, mau: 50000 };
+/** 그래프와 표가 보는 날 수. */
+const USAGE_DAYS = 30;
+let USAGE = [], USAGE_ERR = null;
+
+async function loadUsage() {
+  USAGE_ERR = null;
+  USAGE = await rpc("admin_server_usage", { p_days: USAGE_DAYS + 7 }).catch((e) => { USAGE_ERR = e; return []; }) || [];
+}
+
+/** 바이트를 MB나 GB 글자로. */
+function bytesText(v) {
+  if (v == null) return "—";
+  const n = Number(v);
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)}GB`;
+  return `${(n / 1024 ** 2).toFixed(1)}MB`;
+}
+
+/** 쓴 양과 한도로 막대 하나. 80%를 넘으면 빨갛게. */
+function usageBar(used, limit) {
+  if (used == null || !limit) return "";
+  const pct = Math.min(100, (Number(used) / Number(limit)) * 100);
+  const color = pct >= 80 ? "var(--danger)" : "var(--accent-soft)";
+  return `<div class="bar-row" style="margin:8px 0 0">
+      <span class="bar-track"><span class="bar-fill" style="width:${pct.toFixed(1)}%;background:${color}"></span></span>
+      <span class="bar-value" style="flex:0 0 auto;white-space:nowrap">${pct < 1 && pct > 0 ? "1% 미만" : `${Math.round(pct)}%`}</span></div>`;
+}
+
+function usageTab() {
+  if (USAGE_ERR) return loadFail("서버 사용량을 불러오지 못했습니다.", USAGE_ERR, "155_server_usage.sql · Edge Function server-usage-sync");
+  const head = `<div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">
+      이 서버에서 직접 센 사용량입니다. 6시간마다 새로 셉니다.<br>
+      Free 플랜 한도는 <b>운영과 개발 두 서버를 합친 값</b>에 걸립니다. 여기 숫자는 이 서버 것만입니다.<br>
+      Egress와 로그 수집·조회는 셀 길이가 없어 Supabase 대시보드의 Usage 화면에서만 보입니다.</div>`;
+  if (!USAGE.length) return head + `<div class="empty">아직 센 기록이 없습니다. 6시간 안에 첫 줄이 들어옵니다</div>`;
+
+  const now = USAGE[0];
+  // 일주일 전과 견준다. 그때 줄이 없으면 가장 오래된 줄과 견준다.
+  const weekAgo = Date.now() - 7 * 86400000;
+  const before = USAGE.find((r) => new Date(r.taken_at).getTime() <= weekAgo) || USAGE[USAGE.length - 1];
+  const delta = (k, text) => {
+    if (before === now || now[k] == null || before[k] == null) return "";
+    const d = Number(now[k]) - Number(before[k]);
+    return `<div class="muted" style="font-size:12px;margin-top:2px">${esc(fmtDate(before.taken_at))}보다 ${d >= 0 ? "+" : "-"}${text(Math.abs(d))}</div>`;
+  };
+  const card = (label, value, sub, bar, note = "") => `<div class="card"><div class="label">${label}</div>
+      <div class="value">${value}</div><div class="muted" style="font-size:12px;margin-top:2px">${sub}</div>${note}${bar}</div>`;
+  const cards = `<div class="cards">
+    ${card("DB 크기", bytesText(now.db_bytes), `한도 ${bytesText(FREE_LIMITS.db)}`, usageBar(now.db_bytes, FREE_LIMITS.db), delta("db_bytes", bytesText))}
+    ${card("파일 저장소", bytesText(now.storage_bytes), `파일 ${fmt(now.storage_objects)}개 · 한도 ${bytesText(FREE_LIMITS.storage)}`, usageBar(now.storage_bytes, FREE_LIMITS.storage))}
+    ${card("이번 달 활성 사용자", `${fmt(now.mau)}명`, `근사값 · 한도 ${fmt(FREE_LIMITS.mau)}명 · 전체 회원 ${fmt(now.users)}명`, usageBar(now.mau, FREE_LIMITS.mau))}
+    ${card("디스크", bytesText(now.disk_used_bytes), now.disk_size_bytes ? `크기 ${bytesText(now.disk_size_bytes)}` : "지표를 못 읽었습니다", usageBar(now.disk_used_bytes, now.disk_size_bytes), delta("disk_used_bytes", bytesText))}
+    ${card("메모리", bytesText(now.mem_used_bytes), now.mem_total_bytes ? `전체 ${bytesText(now.mem_total_bytes)} · 센 순간 값` : "지표를 못 읽었습니다", usageBar(now.mem_used_bytes, now.mem_total_bytes))}
+  </div>`;
+  const status = now.detail
+    ? `<div class="notice" style="border-color:var(--danger);color:var(--danger)">마지막으로 셀 때 문제가 있었습니다: ${esc(now.detail)}</div>`
+    : `<div class="muted" style="font-size:12px;margin-bottom:var(--gap)">마지막으로 센 시각 ${esc(fmtDateTime(now.taken_at))}</div>`;
+
+  // 날마다 마지막으로 센 값 하나로 그린다.
+  const days = Array.from({ length: USAGE_DAYS }, (_, i) => kstDate(i - (USAGE_DAYS - 1)));
+  const byDay = new Map();
+  for (const r of USAGE) {
+    const d = fmtDate(r.taken_at);
+    if (!byDay.has(d)) byDay.set(d, r);
+  }
+  const mb = (k) => days.map((d) => (byDay.get(d)?.[k] == null ? null : +(Number(byDay.get(d)[k]) / 1024 ** 2).toFixed(1)));
+  const sizeChart = lineChart(days, [
+    { name: "DB 크기 MB", color: "#7aa2f7", values: mb("db_bytes") },
+    { name: "디스크 MB", color: "#17b3a8", values: mb("disk_used_bytes") },
+  ], 180);
+  const mauChart = lineChart(days, [
+    { name: "이번 달 활성 사용자", color: "#e0a64b", values: days.map((d) => byDay.get(d)?.mau ?? null) },
+  ], 160);
+
+  const table = `<div class="table-scroll"><table style="min-width:640px">
+    <thead><tr><th>센 시각</th><th class="num">DB</th><th class="num">파일</th><th class="num">활성 사용자</th>
+      <th class="num">디스크</th><th class="num">메모리</th></tr></thead>
+    <tbody>${moreRows("usageRows", USAGE.map((r) => `<tr><td class="nowrap">${esc(fmtDateTime(r.taken_at))}</td>
+      <td class="num">${bytesText(r.db_bytes)}</td><td class="num">${bytesText(r.storage_bytes)}</td>
+      <td class="num">${fmt(r.mau)}</td><td class="num">${bytesText(r.disk_used_bytes)}</td>
+      <td class="num">${bytesText(r.mem_used_bytes)}${r.detail ? ` <span class="muted" title="${esc(r.detail)}">!</span>` : ""}</td></tr>`))}</tbody></table></div>${moreBar("usageRows", USAGE.length)}`;
+
+  return head + cards + status + `
+    ${sec("usage.size", `DB와 디스크 · 최근 ${USAGE_DAYS}일`, sizeChart, { open: true })}
+    ${sec("usage.mau", `활성 사용자 · 최근 ${USAGE_DAYS}일`, mauChart, { open: true, note: "달이 바뀌면 0부터 다시 셉니다" })}
+    ${sec("usage.rows", "센 기록", table, { note: `${fmt(USAGE.length)}줄` })}`;
+}
+
 /** AdMob 형식 값(banner, rewarded_interstitial ...)을 사람이 읽는 말로. */
 const AD_FORMAT_LABEL = {
   banner: "배너",
@@ -3791,7 +3884,9 @@ const NAV = [
   // 개발 전용 조건을 뺐다. 그전에는 운영 어드민에서 이 메뉴가 아예 보이지 않았다.
   { label: "운영", items: [["anomaly", "이상 징후"], ["update", "업데이트·게임 설정"],
                           ["notices", "공지"], ["push", "푸시"], ["pass", "월간 패스"],
-                          ["server", "서버 상태"]] },
+                          ["server", "서버 상태"],
+                          // Supabase 사용량을 직접 세어 본다(155, 사용자 요청, 2026-12-08).
+                          ["usage", "서버 사용량"]] },
 ];
 
 let SRV = null, WINNERS = [], TRANSFERS = [], COIN_AUDIT = [];
@@ -7868,6 +7963,7 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
     ${TAB === "push" ? pushTab(pushErr) : ""}
     ${TAB === "audit" ? auditTable(auditErr) : ""}
     ${TAB === "server" ? serverTab(serverErr) : ""}
+    ${TAB === "usage" ? usageTab() : ""}
     ${TAB === "pass" ? passTab() : ""}
     ${TAB === "admins" ? adminsTab() : ""}
     ${TAB === "special" ? specialAccountsTab() : ""}
@@ -8525,6 +8621,7 @@ async function boot() {
   const perr2 = TAB === "purchases" ? await loadPurchases() : null;
   if (TAB === "admob") await loadAdmob();
   if (TAB === "store") await loadStoreSales();
+  if (TAB === "usage") await loadUsage();
   if (TAB === "players") await Promise.all([loadPayTotals(), loadAppVersions(), loadCountries()]);
   // 업데이트 탭의 빌드 번호 옆 버전도 같은 기록에서 찾는다.
   if (TAB === "update") await loadAppVersions();
