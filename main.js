@@ -589,14 +589,47 @@ async function loadStats() {
 
 // 메뉴 옆 오늘 금액(사용자 지시, 2026-10-15). 화면마다 새로고침할 때 오늘 하루치만 가볍게 받는다.
 // 광고 수익은 AdMob 예상(USD, 서울 날짜), 결제는 통화별 합계(한국 날짜)다. 못 받으면 비워 둔다.
-let NAV_TODAY = { admob: null, pay: null };
+let NAV_TODAY = { admob: null, pay: null, storeNew: 0 };
+
+// 스토어 매출 옆 빨간 점(사용자 요청, 2026-12-08). 마지막으로 그 화면을 본 뒤 판매가 늘었으면 찍는다.
+// 본 때의 판매 수를 줄마다 이 기기에 적어 두고, 지금 수가 그보다 크면 새 판매로 센다.
+// 스토어가 지난 며칠 치를 나중에 채우므로 날짜가 아니라 줄마다 견준다. 보는 범위는 최근 STORE_SEEN_DAYS일이다.
+const STORE_SEEN_KEY = "dogadm.storeSeen";
+const STORE_SEEN_DAYS = 35;
+const storeSaleKey = (r) => [r.store, r.day, r.app_id, r.product, r.kind, r.country, r.currency].join("|");
+
+/** 줄 열쇠 → 판매 수. 최근 STORE_SEEN_DAYS일 안의 판매가 있는 줄만. */
+function storeUnitsMap(rows) {
+  const from = kstDate(-STORE_SEEN_DAYS);
+  const m = {};
+  for (const r of rows) {
+    if (String(r.day) < from || !(Number(r.units) > 0)) continue;
+    const k = storeSaleKey(r);
+    m[k] = (m[k] || 0) + Number(r.units);
+  }
+  return m;
+}
+
+/** 본 뒤로 늘어난 판매 수. */
+function storeNewUnits(rows) {
+  const seen = loadStore(STORE_SEEN_KEY, {});
+  return Object.entries(storeUnitsMap(rows)).reduce((a, [k, n]) => a + Math.max(0, n - (seen[k] || 0)), 0);
+}
+
+/** 스토어 매출 화면을 열었을 때 부른다. 지금 수를 본 것으로 적고 점을 끈다. */
+function markStoreSeen(rows) {
+  saveStore(STORE_SEEN_KEY, storeUnitsMap(rows));
+  NAV_TODAY.storeNew = 0;
+}
 
 async function loadNavToday() {
   const today = kstToday();
-  const [ad, pay] = await Promise.all([
+  const [ad, pay, sales] = await Promise.all([
     rpc("admin_admob_daily", { p_days: 1 }).catch(() => null),
     rpc("admin_purchase_daily", { p_days: 1 }).catch(() => null),
+    rpc("admin_store_sales", { p_days: STORE_SEEN_DAYS }).catch(() => null),
   ]);
+  NAV_TODAY.storeNew = sales ? storeNewUnits(sales) : 0;
   NAV_TODAY.admob = ad ? ad.filter((r) => String(r.day) === today).reduce((a, r) => a + Number(r.earnings_micros || 0), 0) : null;
   if (pay) {
     const m = {};
@@ -3875,7 +3908,7 @@ const NAV = [
   // 결제도 자주 본다. 광고 수익 옆으로 꺼냈다(사용자 지시, 2026-10-15). 두 메뉴 옆에 오늘 금액을 붙인다(navToday).
   { id: "purchases", label: "결제", today: "pay" },
   // 두 스토어 판매 보고서. 모든 앱을 같이 본다(154, 사용자 요청, 2026-12-07).
-  { id: "store", label: "스토어 매출" },
+  { id: "store", label: "스토어 매출", dot: "store" },
   { label: "같이하기", items: [["versus", "현황"], ["versusset", "설정"]] },
   { label: "회원", items: [["players", "회원 목록"], ["visitors", "일자별 접속"], ["rewards", "보상"],
                           ["special", "특별 계정"], ["admins", "관리 계정"]] },
@@ -4744,8 +4777,9 @@ function navBar() {
   return `<nav class="nav">${NAV.map((g) => {
     if (!g.items) {
       const today = g.today ? navTodayText(g.today) : "";
+      const fresh = g.dot === "store" && NAV_TODAY.storeNew > 0;
       return `<div class="item"><button class="top ${TAB === g.id ? "on" : ""}"
-                data-tab="${g.id}">${g.label}${today ? ` <span class="nav-amt">${esc(today)}</span>` : ""}</button></div>`;
+                data-tab="${g.id}"${fresh ? ` title="본 뒤로 새 판매 ${fmt(NAV_TODAY.storeNew)}건"` : ""}>${g.label}${today ? ` <span class="nav-amt">${esc(today)}</span>` : ""}${fresh ? `<span class="nav-dot"></span>` : ""}</button></div>`;
     }
     const active = g.items.some(([id]) => id === TAB);
     // 묶음 이름을 누르면 그 묶음의 첫 화면으로 간다(사용자 지시, 2026-10-15). 이미 그 묶음 안이면 그 자리에 둔다.
@@ -8620,7 +8654,7 @@ async function boot() {
   const nerr = TAB === "notices" ? await loadNotices() : null;
   const perr2 = TAB === "purchases" ? await loadPurchases() : null;
   if (TAB === "admob") await loadAdmob();
-  if (TAB === "store") await loadStoreSales();
+  if (TAB === "store") { await loadStoreSales(); if (!SALES_ERR) markStoreSeen(SALES); }
   if (TAB === "usage") await loadUsage();
   if (TAB === "players") await Promise.all([loadPayTotals(), loadAppVersions(), loadCountries()]);
   // 업데이트 탭의 빌드 번호 옆 버전도 같은 기록에서 찾는다.
