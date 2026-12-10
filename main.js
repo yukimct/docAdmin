@@ -1648,8 +1648,10 @@ const adFormatText = (f) => AD_FORMAT_LABEL[String(f || "").toLowerCase()] || St
 const ADMOB_UNIT_COLORS = {
   "Android|banner": "#17b3a8",
   "Android|rewarded_interstitial": "#0b6d66",
+  "Android|rewarded": "#e08a2c",
   "iOS|banner": "#7aa2f7",
   "iOS|rewarded_interstitial": "#3f63c9",
+  "iOS|rewarded": "#b0489a",
 };
 const unitColor = (platform, format) =>
   ADMOB_UNIT_COLORS[`${platform}|${String(format || "").toLowerCase()}`] || "#9b8bb4";
