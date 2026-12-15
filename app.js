@@ -44,7 +44,7 @@ export function kstToday() {
 
 /** 되돌릴 수 없는 작업은 이유를 남기게 한다 — 감사 로그에 그대로 들어간다. */
 export function askReason(title) {
-  const reason = window.prompt(`${title}\n\n왜 하는지 적어 주세요. 「기록 → 관리 기록」에 남습니다. 비워도 됩니다.`);
+  const reason = window.prompt(`${title}\n\n왜 하는지 적어 주세요. 「상태·기록 → 관리 기록」에 남습니다. 비워도 됩니다.`);
   if (reason === null) return null;
   return reason.trim() || "(사유 없음)";
 }
@@ -54,7 +54,7 @@ export function askReason(title) {
 export function askReasonRequired(title) {
   let hint = "";
   for (;;) {
-    const reason = window.prompt(`${title}\n\n왜 하는지 적어 주세요. 「기록 → 관리 기록」에 남습니다. 꼭 적어야 합니다.${hint}`);
+    const reason = window.prompt(`${title}\n\n왜 하는지 적어 주세요. 「상태·기록 → 관리 기록」에 남습니다. 꼭 적어야 합니다.${hint}`);
     if (reason === null) return null;
     if (reason.trim()) return reason.trim();
     hint = "\n\n비워 두면 진행할 수 없습니다.";

@@ -5,6 +5,13 @@ import { MISSION_DEFAULTS, MISSION_KINDS } from "./missions_defaults.js";
 
 /** 처음 열었을 때 보이는 탭. 차트다(사용자 지시) — 관리자가 가장 자주 확인하는 건
  *  개별 회원이 아니라 "어제 오늘 뭐가 달라졌나"이기 때문이다. */
+/**
+ * 차트 색은 여기 한 곳에서 고른다. 같은 뜻은 어느 화면에서나 같은 색이다.
+ *   blue 사람 수, teal 성공과 들어온 것, gold 최고와 코인, red 실패와 나간 것, purple 참여자와 가운데 값, gray 빠진 것
+ * 플랫폼과 스토어는 AOS·Google Play가 teal, iOS·App Store가 blue다.
+ */
+const HUE = { teal: "#17b3a8", blue: "#7aa2f7", gold: "#d9a441", red: "#d95757", purple: "#5b4fc4", plum: "#b07cc6", gray: "#8a96a3" };
+
 let TAB = "charts";
 let PLAYERS = [], EVENTS = [], AUDIT = [], REWARDS = [], BATCHES = [], STATS = [], BUCKETS = [];
 /** AdMob이 달마다 확정한 지급액(136). API에 없어 손으로 적는다. */
@@ -256,6 +263,44 @@ function sec(id, title, body, { open = false, note = "", sub = false } = {}) {
   return `<details class="sec${sub ? " sub" : ""}" data-sec="${esc(id)}"${isOpen ? " open" : ""}>`
     + `<summary>${head}${note ? `<span class="sec-note">${note}</span>` : ""}</summary><div class="sec-body">${body}</div></details>`;
 }
+/** 화면을 읽는 법처럼 처음 한 번만 읽으면 되는 긴 설명. 자료보다 앞에 길게 놓이지 않게 접어 둔다. */
+const help = (id, html, title = "이 화면 안내") =>
+  sec(`help.${id}`, title, `<div class="notice" style="margin:0">${html}</div>`, { sub: true });
+
+/** 접는 칸 안의 작은 접는 칸. subSecs()가 제목 줄로 글을 자르므로 제목에 class를 붙이지 않는다. */
+const fold = (id, title, body) =>
+  `<details class="sec sub" data-sec="${id}"${SEC_OPEN[id] ? " open" : ""}><summary><h3>${title}</h3></summary><div class="sec-body">${body}</div></details>`;
+
+/** 되돌릴 수 없는 전체 조작을 넣는 칸. 연 것을 기억하지 않아서 화면을 다시 그리면 늘 접혀 있다. */
+const dangerSec = (title, body) =>
+  `<details class="sec"><summary><h2>${title}</h2></summary><div class="sec-body">${body}</div></details>`;
+
+/**
+ * 한 화면을 하위 탭으로 나눈다. list = [[열쇠, 이름, 내용]]. 빈 항목(null)은 건너뛴다.
+ * 칸을 다 그려 두고 고른 것만 보인다. 그래서 배선과 서버에 묻는 것은 나누기 전과 같다.
+ * 마지막에 본 칸은 기기에 적어 둔다.
+ */
+const PANE_STORE = "dogadm.panes";
+const PANE = loadStore(PANE_STORE, {});
+function panes(group, list) {
+  list = list.filter(Boolean);
+  const cur = list.some(([k]) => k === PANE[group]) ? PANE[group] : list[0][0];
+  return `<div class="subtabs stick">${list.map(([k, label]) =>
+    `<button type="button" class="${k === cur ? "on" : ""}" data-pane="${group}:${k}">${label}</button>`).join("")}</div>`
+    + list.map(([k, , html]) => `<div data-panebox="${group}:${k}"${k === cur ? "" : " hidden"}>${html}</div>`).join("");
+}
+function showPane(id) {
+  const [group, key] = id.split(":");
+  PANE[group] = key;
+  saveStore(PANE_STORE, PANE);
+  document.querySelectorAll(`[data-pane^="${group}:"]`).forEach((b) => b.classList.toggle("on", b.dataset.pane === id));
+  document.querySelectorAll(`[data-panebox^="${group}:"]`).forEach((p) => { p.hidden = p.dataset.panebox !== id; });
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-pane]");
+  if (b) showPane(b.dataset.pane);
+});
+
 // toggle은 위로 전달되지 않아서 붙잡기 단계(capture)로 받는다. 화면을 다시 그려도 문서에 한 번만 건다.
 document.addEventListener("toggle", (e) => {
   const d = e.target;
@@ -371,6 +416,9 @@ function goScroll() {
   if (!g) return;
   const box = document.querySelector(`[data-sec="${CSS.escape(g.sec)}"]`);
   if (!box) return;
+  // 다른 하위 탭 안에 있으면 그 탭부터 연다.
+  const pane = box.closest("[data-panebox]");
+  if (pane?.hidden) showPane(pane.dataset.panebox);
   box.open = true;
   const el = (g.anchor && document.getElementById(g.anchor)) || box;
   // 머리와 그 아래 붙는 하위 탭(.subtabs.stick)이 화면 위를 가리므로 그 높이만큼 덜 내려간다.
@@ -381,6 +429,7 @@ function goScroll() {
 }
 function goTo(g) {
   if (g.sec) GO_SCROLL = { sec: g.sec, anchor: g.anchor };
+  if (g.pane) showPane(g.pane);
   // 같은 화면 안에서 내려가기만 할 때는 다시 불러오지 않는다.
   if (!g.tab || (g.tab === TAB && !g.filter && g.tab !== "players")) {
     if (g.tab === "charts" && CHART_VIEW !== "all") { CHART_VIEW = "all"; refresh(); return; }
@@ -657,12 +706,15 @@ function navTodayText(kind) {
   return "";
 }
 
+/** 결제 하나하나를 받는 수. 「최근 몇 건」이라고 적는 글도 이 값을 읽는다. */
+const PAY_LEDGER_LIMIT = 200;
+
 async function loadPurchases() {
   try {
     PAY_DAILY = await rpc("admin_purchase_daily", { p_days: 30 }) || [];
     PAY_MONTHLY = await rpc("admin_purchase_monthly", { p_months: 12 }) || [];
     PAY_PRODUCT = await rpc("admin_purchase_by_product") || [];
-    PAY_LEDGER = await rpc("admin_purchase_ledger", { p_limit: 200 }) || [];
+    PAY_LEDGER = await rpc("admin_purchase_ledger", { p_limit: PAY_LEDGER_LIMIT }) || [];
     return null;
   } catch (e) {
     PAY_DAILY = []; PAY_MONTHLY = []; PAY_PRODUCT = []; PAY_LEDGER = [];
@@ -834,11 +886,10 @@ function pushHoursView() {
       ${sent.map((m) => `<option value="${m.id}" ${String(PUSH_HOUR_MSG) === String(m.id) ? "selected" : ""}>${
         esc(fmtDateTime(m.sent_at))} · ${esc(m.title)} · 연 수 ${fmt(m.opens || 0)}</option>`).join("")}
     </select>`;
-  const bars = `<div style="display:grid;grid-template-columns:repeat(24,1fr);gap:3px;align-items:end;height:90px;margin-top:10px">
-      ${byHour.map((n, h) => `<div title="${h}시 · ${fmt(n)}회" style="height:${Math.max(2, Math.round((n / max) * 80))}px;
-        background:var(--accent);opacity:${n ? 1 : 0.15};border-radius:3px 3px 0 0"></div>`).join("")}
+  const bars = `<div class="hour-bars plain" style="margin-top:10px">
+      ${byHour.map((n, h) => `<div title="${h}시 · ${fmt(n)}회" style="height:${Math.max(2, Math.round((n / max) * 80))}px;opacity:${n ? 1 : 0.15}"></div>`).join("")}
     </div>
-    <div style="display:grid;grid-template-columns:repeat(24,1fr);gap:3px;font-size:10px;text-align:center" class="muted">
+    <div class="hour-axis muted">
       ${byHour.map((_, h) => `<div>${h}</div>`).join("")}</div>`;
   const heat = days.size ? `<div class="table-scroll" style="margin-top:12px"><table style="font-size:11px">
       <thead><tr><th>날짜</th>${byHour.map((_, h) => `<th class="c" style="padding:4px 2px">${h}</th>`).join("")}<th class="num">합계</th></tr></thead>
@@ -858,13 +909,14 @@ function pushHoursView() {
 
 /**
  * 여러 계열을 겹쳐 그리는 선 그래프. series = [{name, color, values:[n]}]
+ * unit은 축 눈금과 말풍선 숫자 뒤에 붙는 단위다(예: %, MB).
  *
  * 선만 SVG로 그리고 눈금 글자와 점은 HTML로 올린다. SVG를 preserveAspectRatio="none"으로
  * 늘려 폭을 채우는데, 그 안에 글자를 두면 글자도 같이 늘어나 날짜가 안 읽혔다.
  * 자리는 전부 백분율로 잡아서 SVG가 얼마나 늘어나든 HTML과 어긋나지 않는다.
  * 포인터를 올렸을 때 쓸 값은 data-lc에 JSON으로 실어 둔다. 짚는 코드는 아래 lcShow다.
  */
-function lineChart(labels, series, height = 160) {
+function lineChart(labels, series, { unit = "", height = 160 } = {}) {
   // 보는 기간 내내 0인 선은 그리지 않는다(사용자 요청, 2026-10-08). 남는 선이 없으면 한 줄로 알린다.
   series = series.filter((s) => s.values.some((v) => Number(v) !== 0 && v != null));
   if (!series.length || !labels.length) return EMPTY_LINE;
@@ -884,7 +936,7 @@ function lineChart(labels, series, height = 160) {
   const px = (i) => +((x(i) / W) * 100).toFixed(2);
   const py = (v) => +((y(v) / H) * 100).toFixed(2);
 
-  const yTicks = [0, 0.5, 1].map((f) => ({ top: py(max * f), text: fmt(Math.round(max * f * 100) / 100) }));
+  const yTicks = [0, 0.5, 1].map((f) => ({ top: py(max * f), text: fmt(Math.round(max * f * 100) / 100) + unit }));
   const grid = yTicks.map((t) => `<i class="lc-gl" style="top:${t.top}%"></i>`).join("");
   // 눈금 글자는 절대 위치라 칸 폭을 못 정한다. 가장 긴 글자를 안 보이게 깔아 폭을 잡는다.
   const widest = yTicks.reduce((a, t) => (t.text.length > a.length ? t.text : a), "");
@@ -926,6 +978,7 @@ function lineChart(labels, series, height = 160) {
   const rows = series.map((s) =>
     `<div class="lc-row"><i style="background:${s.color}"></i><span>${esc(s.name)}</span><b></b></div>`).join("");
   const data = {
+    unit,
     labels: labels.map(String),
     xs: labels.map((_, i) => px(i)),
     series: series.map((s) => ({ values: s.values, ys: s.values.map((v) => (v == null ? null : py(v))) })),
@@ -1015,7 +1068,7 @@ function lcShow(chart, clientX) {
   chart.querySelector(".lc-date").textContent = lcLongDate(d.labels[i]);
   chart.querySelectorAll(".lc-row b").forEach((b, k) => {
     const v = d.series[k].values[i];
-    b.textContent = v == null ? "—" : (d.money ? usdText(v) : fmt(v));
+    b.textContent = v == null ? "—" : (d.cur ? moneyText(d.cur, v) : fmt(v) + (d.unit || ""));
   });
 
   // 아래 축의 날짜 칩. 안내선과 같은 left를 써서 바로 밑에 온다. 칩에 가리는 눈금 글자는 잠깐 숨긴다.
@@ -1067,7 +1120,7 @@ document.addEventListener("pointerout", (e) => {
 document.addEventListener("pointercancel", lcHide);
 
 /** 가로 막대 — 구간별 인원처럼 항목이 몇 개 안 될 때. */
-function barChart(rows) {
+function barChart(rows, cap = 20) {
   // 0인 막대는 숨긴다(사용자 요청, 2026-10-08). 다 0이면 한 줄로 알린다.
   rows = rows.filter((r) => Number(r.players) !== 0);
   if (!rows.length) return EMPTY_LINE;
@@ -1076,12 +1129,16 @@ function barChart(rows) {
   const pick = (r) => r.filter ? ` clickable" data-chartfilter="${esc(JSON.stringify(r.filter))}"`
     + ` data-chartlabel="${esc(r.filterLabel || r.bucket)}" data-chartsort="${esc(r.sort || "")}"`
     + ` title="누르면 이 회원들을 회원 목록에서 봅니다` : "";
-  return `<div class="bars">${rows.map((r) => `
+  const bars = rows.map((r) => `
     <div class="bar-row${pick(r)}">
       <span class="bar-label">${esc(r.bucket)}</span>
       <span class="bar-track"><span class="bar-fill" style="width:${(r.players / max) * 100}%"></span></span>
       <span class="bar-value">${fmt(r.players)}</span>
-    </div>`).join("")}</div>`;
+    </div>`);
+  // 막대가 많으면(레벨 도착처럼) 앞의 cap개만 보이고 나머지는 눌러서 연다. 길이 기준은 전체와 같다.
+  const rest = bars.length > cap + 5 ? bars.splice(cap) : [];
+  return `<div class="bars">${bars.join("")}${rest.length
+    ? `<details class="bars-more"><summary>나머지 ${fmt(rest.length)}줄 보기</summary>${rest.join("")}</details>` : ""}</div>`;
 }
 
 /**
@@ -1094,7 +1151,6 @@ function barChart(rows) {
  * 새 조회를 만들지 않았다. 전부 이미 받아 둔 STATS·RETENTION·ECON에서 나온다.
  */
 function kpiRow() {
-  if (!STATS.length) return "";
   const num = (r, k) => Number(r?.[k] ?? 0);
   const last = STATS[STATS.length - 1];
   const prev = STATS[STATS.length - 2];
@@ -1116,17 +1172,73 @@ function kpiRow() {
   const d1 = rtRow ? Math.round((Number(rtRow.d1) / Number(rtRow.cohort)) * 100) : null;
   const ratio = sinkRatio();
 
-  const cards = [
-    ["오늘 앱을 켠 사람", fmt(num(last, "active")), delta(num(last, "active"), was("active"))],
-    ["오늘 새로 가입", fmt(num(last, "signups")), delta(num(last, "signups"), was("signups"))],
-    ["최근 7일 하루 평균 앱을 켠 사람", fmt(avg(w1, "active")), delta(avg(w1, "active"), avg(w0, "active"))],
-    ["다음 날 다시 온 비율", d1 == null ? "—" : d1 + "%", ""],
-    ["오늘 늘어난 코인 · 번 것 − 쓴 것", fmt(net(last)), delta(net(last), prev ? net(prev) : null)],
-    ["쓴 코인 ÷ 번 코인 · 30일", ratio == null ? "—" : String(ratio), ""],
-  ];
-  return `<div class="cards">${cards.map(([label, value, d]) => `
+  const S = summaryNow();
+  const kpi = (label, value, d = "") => `
     <div class="card${KPI_GO[label] ? " click" : ""}"${KPI_GO[label] ? goAttr(KPI_GO[label]) : ""}><div class="label">${label}${infoTip(KPI_TIPS[label])}</div>
-      <div class="value">${value} ${d}</div></div>`).join("")}</div>`;
+      <div class="value">${value} ${d}</div></div>`;
+  // 차트 숫자를 못 받았으면 그 카드만 빠지고 나머지는 남는다.
+  const has = !!last;
+  const today = [
+    has && kpi("오늘 앱을 켠 사람", fmt(num(last, "active")), delta(num(last, "active"), was("active"))),
+    has && kpi("오늘 새로 가입", fmt(num(last, "signups")), delta(num(last, "signups"), was("signups"))),
+    `<div class="card click"${goAttr(SUMMARY_GO.cleared)}><div class="label">오늘 판을 깬 사람${infoTip(TIP_BOARD_CLEAR)}</div><div class="value">${fmt(S.today_players)}</div>${boardClearByMode(S.today_players_by_mode)}</div>`,
+    `<div class="card click"${goAttr(SUMMARY_GO.best)}><div class="label">오늘 최고 점수</div><div class="value">${bestText(S)}</div></div>`,
+    NAV_TODAY.admob != null && `<div class="card click"${goAttr({ tab: "admob" })}><div class="label">오늘 광고 예상 수익 · 모든 앱</div><div class="value">${usd(NAV_TODAY.admob)}</div></div>`,
+    NAV_TODAY.pay && `<div class="card click"${goAttr({ tab: "purchases" })}><div class="label">오늘 결제 · DogPuzzle</div><div class="value">${navTodayText("pay")}</div></div>`,
+    has && kpi("오늘 늘어난 코인 · 번 것 − 쓴 것", fmt(net(last)), delta(net(last), prev ? net(prev) : null)),
+  ];
+  const flow = [
+    has && kpi("최근 7일 하루 평균 앱을 켠 사람", fmt(avg(w1, "active")), delta(avg(w1, "active"), avg(w0, "active"))),
+    has && kpi("다음 날 다시 온 비율", d1 == null ? "—" : d1 + "%"),
+    has && kpi("쓴 코인 ÷ 번 코인 · 30일", ratio == null ? "—" : String(ratio)),
+    `<div class="card click"${goAttr(SUMMARY_GO.members)}><div class="label">전체 회원</div><div class="value">${fmt(S.members)}</div></div>`,
+    `<div class="card click" data-z${goAttr(SUMMARY_GO.supporters)}><div class="label">응원 상품을 산 사람</div><div class="value">${fmt(S.supporters)}</div></div>`,
+    `<div class="card click" data-z${goAttr(SUMMARY_GO.unclaimed)}><div class="label">${esc(unclaimedLabel())}${server114() ? infoTip(UNCLAIMED_TIP_114) : ""}</div><div class="value">${fmt(S.unclaimed_rewards)}</div>${server114()
+      ? `<div class="muted" style="font-size:11.5px">선물 ${fmt(S.unclaimed_gifts)} · <span class="go-link"${goAttr(SUMMARY_GO.rankUnclaimed)}>랭킹 ${fmt(S.unclaimed_rank)}</span></div>` : ""}</div>`,
+  ];
+  const group = (title, list) => `<h3 class="sub cards-title">${title}</h3><div class="cards">${list.filter(Boolean).join("")}</div>`;
+  return group("오늘 · 한국시간", today) + group("흐름과 누적", flow);
+}
+
+/** 서버 집계(092). 못 받았으면 지금 가진 회원 목록으로 센다(예전 방식, 50명까지만 맞다). */
+function summaryNow() {
+  if (SUMMARY) return SUMMARY;
+  const today = kstToday();
+  const active = PLAYERS.filter((p) => p.daily_date === today && (p.daily_score || 0) > 0);
+  return {
+    members: PLAYERS.length, today_players: active.length,
+    today_best: Math.max(0, ...active.map((p) => p.daily_score || 0)),
+    total_best: Math.max(0, ...PLAYERS.map((p) => p.total_score || 0)),
+    supporters: PLAYERS.filter((p) => p.supporter).length,
+    unclaimed_rewards: REWARDS.filter((x) => !x.claimed_at).length,
+  };
+}
+/** 최고점은 사람이 없으면 「—」로 적는다. 아무도 안 한 날의 최고점 0은 0점을 낸 사람이 있는 것처럼 읽힌다. */
+const bestText = (S) => (Number(S.today_best) > 0 ? fmt(S.today_best) : "—");
+
+/** 요약 숫자를 누르면 가는 곳. 차트의 카드와 다른 화면의 한 줄 요약이 같이 읽는다. */
+const SUMMARY_GO = {
+  members: { tab: "players", filter: { exclude_test: true }, label: "전체 회원 · 시험 계정 뺌" },
+  cleared: { tab: "players", filter: { today_mode: "any" }, label: "오늘 판을 깬 사람" },
+  best: { tab: "players", filter: { today_mode: "level" }, label: "오늘 판을 깬 사람 · 레벨", sort: "daily" },
+  supporters: { tab: "purchases" },
+  unclaimed: { tab: "rewards" },
+  rankUnclaimed: { tab: "rewards", sec: "rewards.grants" },
+};
+
+/** 차트 말고 다른 화면 위의 한 줄 요약. 예전에는 카드 다섯 장이 화면마다 맨 위를 차지했다.
+ *  모드별 사람 수는 차트의 「오늘 판을 깬 사람」 카드에 있다. 0이면 숨기던 두 가지는 여기서도 0이면 숨긴다. */
+function summaryStrip() {
+  const S = summaryNow();
+  const one = (label, value, go) => `<span class="go-link"${goAttr(go)}>${label} <b>${value}</b></span>`;
+  return `<div class="sum-strip">${[
+    one("전체 회원", fmt(S.members), SUMMARY_GO.members),
+    one("오늘 판을 깬 사람", fmt(S.today_players), SUMMARY_GO.cleared),
+    one("오늘 최고 점수", bestText(S), SUMMARY_GO.best),
+    Number(S.supporters) > 0 && one("응원 상품을 산 사람", fmt(S.supporters), SUMMARY_GO.supporters),
+    Number(S.unclaimed_rewards) > 0 && `<span>${one("안 받아 간 보상", fmt(S.unclaimed_rewards), SUMMARY_GO.unclaimed)}${server114()
+      ? `<span class="detail"> · 선물 ${fmt(S.unclaimed_gifts)} · ${one("랭킹", fmt(S.unclaimed_rank), SUMMARY_GO.rankUnclaimed)}</span>` : ""}</span>`,
+  ].filter(Boolean).join("")}</div>`;
 }
 
 /** 152 차트 맨 위 카드를 누르면 가는 곳. 카드 이름으로 찾는다. */
@@ -1134,7 +1246,7 @@ const KPI_GO = {
   "오늘 앱을 켠 사람": { tab: "players", filter: { active_today: true }, label: "오늘 앱을 켠 사람" },
   "오늘 새로 가입": { tab: "players", filter: { signup_today: true }, label: "오늘 새로 가입한 사람", sort: "created" },
   "최근 7일 하루 평균 앱을 켠 사람": { sec: "charts.people" },
-  "다음 날 다시 온 비율": { sec: "charts.people", anchor: "retentionAnchor" },
+  "다음 날 다시 온 비율": { sec: "charts.retention" },
   "오늘 늘어난 코인 · 번 것 − 쓴 것": { sec: "charts.economy" },
   "쓴 코인 ÷ 번 코인 · 30일": { sec: "charts.economy" },
 };
@@ -1152,8 +1264,8 @@ function delta(now, before) {
 }
 
 /** 「오늘 앱을 켠 사람」과 「오늘 판을 깬 사람」은 이름이 비슷해 헷갈렸다(2026-10-08). 두 카드가 같은 설명을 나눠 쓴다. */
-const TIP_APP_OPEN = "한국시간 오늘 앱을 한 번이라도 켠 사람 수입니다. 판을 하나도 안 깼어도 셉니다. 맨 위 「오늘 판을 깬 사람」은 오늘 판을 하나 이상 깨서 오늘 점수가 생긴 사람만 셉니다. 두 숫자는 기록하는 곳이 달라 정확히 포개지지 않습니다.";
-const TIP_BOARD_CLEAR = "한국시간 오늘 판을 하나 이상 깬 사람 수입니다(141). 레벨·오늘의 퍼즐·숫자·두 마리·이벤트·대전과 같이하기를 모두 셉니다. 한 사람이 여러 모드를 해도 한 번만 셉니다. 아래 작은 글씨가 모드별 사람 수인데, 겹치는 사람이 있어 더하면 위 숫자보다 클 수 있습니다. 앱만 켜고 판을 안 깬 사람은 세지 않습니다. 앱을 켠 사람 수는 차트 메뉴 맨 위 「오늘 앱을 켠 사람」에 있습니다.";
+const TIP_APP_OPEN = "한국시간 오늘 앱을 한 번이라도 켠 사람 수입니다. 판을 하나도 안 깼어도 셉니다. 옆의 「오늘 판을 깬 사람」은 오늘 판을 하나 이상 깨서 오늘 점수가 생긴 사람만 셉니다. 두 숫자는 기록하는 곳이 달라 정확히 포개지지 않습니다.";
+const TIP_BOARD_CLEAR = "한국시간 오늘 판을 하나 이상 깬 사람 수입니다(141). 레벨·오늘의 퍼즐·숫자·두 마리·이벤트·대전과 같이하기를 모두 셉니다. 한 사람이 여러 모드를 해도 한 번만 셉니다. 아래 작은 글씨가 모드별 사람 수인데, 겹치는 사람이 있어 더하면 위 숫자보다 클 수 있습니다. 앱만 켜고 판을 안 깬 사람은 세지 않습니다. 앱을 켠 사람 수는 「오늘 앱을 켠 사람」에 있습니다.";
 
 /** 141 「오늘 판을 깬 사람」 카드 아래 작은 글씨. 0인 모드는 빼고, 모드가 하나도 없으면 안 그린다.
  *  141 전 서버는 today_players_by_mode를 안 주므로 그때도 안 그린다. */
@@ -1209,30 +1321,26 @@ function sinkLow() {
 }
 
 function chartsTab(err) {
-  if (err) return loadFail("차트 숫자를 불러오지 못했습니다.", err, "supabase_admin_v2.sql");
-  if (!STATS.length) return `<div class="empty">아직 모은 숫자가 없습니다</div>`;
+  if (err) return kpiRow() + loadFail("차트 숫자를 불러오지 못했습니다.", err, "supabase_admin_v2.sql");
+  if (!STATS.length) return kpiRow() + `<div class="empty">아직 모은 숫자가 없습니다</div>`;
   const days = STATS.map((r) => r.day);
-  // 여섯 덩어리가 평평하게 나열돼 있었다. **묻는 질문이 다른 것끼리** 갈라 놓으면
-  // 무엇을 보러 왔는지에 따라 눈이 바로 그 자리로 간다.
-  //   사람 — 몇 명이 들어오고 남는가
-  //   경제 — 코인이 도는가, 쌓이기만 하는가
-  //   진행 — 어디까지 가고 어디서 그만두는가
-  // 모든 창은 **30일로 맞췄다**(경제 건강 카드만 14일이었다).
-  // 덩어리 셋을 접는 칸으로 둔다(2026-10-08). 「사람」만 처음에 펴 둔다.
+  // 맨 위 카드 다음에 묻는 질문마다 접는 칸 하나씩 둔다. 이름이 곧 질문의 답이 있는 자리다.
+  // 처음에는 「가입과 접속」만 펴 둔다. 기간은 모두 최근 30일이다.
   return `
     ${kpiRow()}
-    ${sec("charts.people", "사람", `
-    <h3 class="sub">새로 가입한 사람 · 앱을 켠 사람 · 최근 30일</h3>
-    <div class="muted" style="font-size:12px;margin:-4px 0 6px">${PEOPLE_CHART_NOTE()}</div>
+    ${sec("charts.people", "가입과 접속 · 최근 30일", `
+    <div class="muted" style="font-size:12px;margin:0 0 6px">${PEOPLE_CHART_NOTE()}</div>
     ${lineChart(days, [
-      { name: "새로 가입", color: "#17b3a8", values: STATS.map((r) => Number(r.signups)) },
-      { name: "앱을 켠 사람", color: "#7aa2f7", values: STATS.map((r) => Number(r.active)) },
+      { name: "새로 가입", color: HUE.teal, values: STATS.map((r) => Number(r.signups)) },
+      { name: "앱을 켠 사람", color: HUE.blue, values: STATS.map((r) => Number(r.active)) },
     ])}
-    <h3 class="sub" id="retentionAnchor">다시 온 사람 · 가입한 날 기준</h3>
-    <div class="muted" style="font-size:12px;margin:-4px 0 6px">${PEOPLE_CHART_NOTE()}</div>
-    ${retentionTable()}`, { open: true })}
+    `, { open: true })}
 
-    ${sec("charts.economy", "경제", `
+    ${sec("charts.retention", "다시 온 사람 · 가입한 날 기준", `
+    <div class="muted" style="font-size:12px;margin:0 0 6px">${PEOPLE_CHART_NOTE()}</div>
+    ${retentionTable()}`)}
+
+    ${sec("charts.economy", "코인 벌고 쓰기 · 최근 30일", `
     ${ECON ? `
     <div class="cards">
       <div class="card" data-z><div class="label">번 코인 · 30일</div><div class="value">${fmt(ECON.earned)}</div></div>
@@ -1243,12 +1351,12 @@ function chartsTab(err) {
     ${sinkLow() ? `<div class="notice">쓴 코인이 번 코인의 ${SINK_WARN}배보다 적습니다. 예를 들어 100코인을 벌면 ${Math.round(SINK_WARN * 100)}코인도 안 쓰고 있다는 뜻입니다.
       코인이 쌓이기만 하고 있으니 상점 가격이나 판마다 주는 코인을 살펴볼 때입니다.</div>` : ""}
 ` : ""}
-    <h3 class="sub">날마다 번 코인 · 쓴 코인</h3>
+    <h3 class="sub">일자별 번 코인 · 쓴 코인</h3>
     ${lineChart(days, [
-      { name: "번 코인", color: "#d9a441", values: STATS.map((r) => Number(r.coin_earned)) },
-      { name: "쓴 코인", color: "#d95757", values: STATS.map((r) => Number(r.coin_spent)) },
+      { name: "번 코인", color: HUE.gold, values: STATS.map((r) => Number(r.coin_earned)) },
+      { name: "쓴 코인", color: HUE.red, values: STATS.map((r) => Number(r.coin_spent)) },
     ])}
-    <h3 class="sub">코인을 어디에 썼나</h3>
+    <h3 class="sub">코인을 쓴 곳</h3>
     ${COIN_SINKS.length
       ? barChart(COIN_SINKS.map((r) => ({
           bucket: r.sink, players: Number(r.spent),
@@ -1257,8 +1365,7 @@ function chartsTab(err) {
         })))
       : `<div class="empty">아직 코인을 쓴 기록이 없습니다</div>`}`)}
 
-    ${sec("charts.progress", "진행", `
-    <h3 class="sub">레벨마다 도착한 사람 · 어디서 그만두는지</h3>
+    ${sec("charts.progress", "레벨마다 도착한 사람", `
     <div class="muted" style="margin-bottom:6px">그 레벨까지 온 사람 수입니다. 오늘 깬 판까지 셉니다.</div>
     ${FUNNEL.length
       // 선 그래프는 아래 눈금을 날짜로 보고 앞 다섯 글자를 잘라서, 레벨 숫자가 하나도 안 보였다. 막대로 바꿨다.
@@ -1266,11 +1373,13 @@ function chartsTab(err) {
           bucket: `레벨 ${fmt(r.level)}`, players: Number(r.players),
           filter: { level_min: Number(r.level) }, filterLabel: `레벨 ${fmt(r.level)}까지 온 회원`, sort: "level",
         })))
-      : `<div class="empty">레벨 클리어 기록이 아직 없습니다</div>`}
-    <h3 class="sub">누적 점수가 어느 구간에 몰려 있나</h3>
+      : `<div class="empty">레벨 클리어 기록이 아직 없습니다</div>`}`)}
+
+    ${sec("charts.scores", "점수 구간별 회원", `
+    <h3 class="sub">누적 점수</h3>
     ${BUCKETS.length ? barChart(scoreRows(BUCKETS, "total", "누적 점수"))
                      : `<div class="empty">아직 없습니다</div>`}
-    <h3 class="sub">오늘 점수가 어느 구간에 몰려 있나 · 한국시간 오늘</h3>
+    <h3 class="sub">오늘 점수 · 한국시간 오늘</h3>
     <div class="muted" style="margin-bottom:6px">오늘 점수를 낸 사람만 셉니다. 0점인 날은 기록이 없습니다.</div>
     ${DAILY_BUCKETS.some((r) => Number(r.players) > 0) ? barChart(scoreRows(DAILY_BUCKETS, "daily", "오늘 점수"))
                            : `<div class="empty">오늘 점수를 낸 회원이 아직 없습니다</div>`}`)}`;
@@ -1322,7 +1431,8 @@ function retentionTable() {
 }
 
 /** 통화를 섞어 더하면 안 된다 — 통화별로 나눠서 보여준다. */
-const money = (v, cur) => `${fmt(Math.round(Number(v) || 0))} ${esc(cur || "")}`.trim();
+/** 결제 금액 글자. 달러를 정수로 반올림하면 2.99가 3으로 보여서 통화마다 자릿수를 맞춘다. */
+const money = (v, cur) => (cur ? esc(moneyText(cur, Number(v) || 0)) : fmt(Math.round(Number(v) || 0)));
 
 // ------------------------------------------------------------------ 광고 수익 (117)
 // AdMob 예상 수익. 서버 admob-sync가 1시간마다 AdMob API로 받아 admob_daily에 덮어쓴다.
@@ -1379,7 +1489,7 @@ function adViewersSection() {
     <tbody>${moreRows("adviewers", rows.map((r) => `<tr>
       <td><button class="plink" data-member="${esc(r.profile_id)}">${esc(r.username || String(r.profile_id).slice(0, 8))}</button>${
         r.is_test ? ' <span class="pill dim">시험</span>' : ""}${r.is_test_ad ? ' <span class="pill dim">테스트 광고</span>' : ""}</td>
-      <td>${esc(r.platform || "")}</td>
+      <td>${esc(platformText(r.platform))}</td>
       <td class="num"><b>${n(r.watched)}</b></td>
       <td class="num">${n(r.revive)}</td>
       <td class="num">${n(r.hint)}</td>
@@ -1399,7 +1509,7 @@ function adViewersSection() {
 // 금액은 스토어가 준 통화 그대로 저장되고, 받을 때의 공개 환율로 계산한 원화(amount_krw)로 합친다. 원화는 추정이다.
 // App Store 날짜는 Apple 보고 기준(미국 태평양 시간)이고 하루 늦게 나온다. Play 날짜는 주문 결제일이다.
 const STORE_LABEL = { app_store: "App Store", google_play: "Google Play" };
-const STORE_COLORS = { app_store: "#7aa2f7", google_play: "#17b3a8" };
+const STORE_COLORS = { app_store: HUE.blue, google_play: HUE.teal };
 const SALE_KIND_LABEL = { app: "유료 앱", iap: "앱 안 결제", subscription: "구독" };
 /** 일자별 표와 그래프가 보는 날 수. */
 const SALES_DAYS = 60;
@@ -1453,7 +1563,7 @@ function storeSyncCards() {
     return `<div class="card"><div class="label">${STORE_LABEL[id]} 동기화</div>
       <div class="value" style="font-size:18px">${s.ok ? "정상" : "확인 필요"}</div>
       <div class="muted" style="font-size:12px;margin-top:4px">${esc(fmtDateTime(s.ran_at))} · ${fmt(s.rows)}줄</div>
-      ${s.ok ? "" : `<div style="font-size:12px;margin-top:4px;color:#d9534f">${esc(s.detail)}</div>`}</div>`;
+      ${s.ok ? "" : `<div style="font-size:12px;margin-top:4px;color:var(--danger)">${esc(s.detail)}</div>`}</div>`;
   }).join("")}</div>`;
 }
 
@@ -1478,11 +1588,16 @@ function storeTab() {
     <div class="muted" style="font-size:12px">판매 ${fmt(t.units)} · 환불 ${fmt(t.refunds)}${t.noRate ? ` · 환율 없는 줄 ${fmt(t.noRate)}` : ""}</div>`;
   const last = SALES.reduce((a, r) => (!a || r.updated_at > a ? r.updated_at : a), null);
 
+  // 동기화는 평소에 볼 일이 없어 아래에 접어 두고, 문제가 있을 때만 위에 알린다.
+  const badSync = ["app_store", "google_play"].filter((id) => !SALES_SYNC.find((x) => x.store === id)?.ok);
+  const syncWarn = badSync.length ? `<div class="notice">${badSync.map((id) => STORE_LABEL[id]).join(", ")} 매출을 마지막에 받지 못했습니다.
+    <span class="go-link"${goAttr({ sec: "store.sync" })}><b>동기화 상태 보기</b></span></div>` : "";
+  const syncSec = (open) => sec("store.sync", "동기화 상태", storeSyncCards(), { open, note: badSync.length ? "확인 필요" : "정상" });
   const head = `<div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">
       두 스토어 판매 보고서에서 받은 <b>매출 추정치</b>입니다. 6시간마다 새로 받습니다${last ? ` · 마지막으로 받은 시각 ${esc(fmtDateTime(last))}` : ""}.<br>
       원화는 받을 때의 공개 환율로 계산한 값이고, 세금을 뺀 상품 가격 기준입니다. <b>실제 지급액은 스토어 정산 보고서와 다릅니다.</b></div>`;
   if (!SALES.length) {
-    return head + storeSyncCards() + `<div class="empty">아직 받은 판매가 없습니다. 위 동기화 칸에 「확인 필요」가 있으면 그 이유를 먼저 풀어야 합니다</div>`;
+    return head + syncSec(true) + `<div class="empty">아직 받은 판매가 없습니다. 동기화 상태에 「확인 필요」가 있으면 그 이유를 먼저 풀어야 합니다</div>`;
   }
 
   const days = Array.from({ length: SALES_DAYS }, (_, i) => kstDate(i - (SALES_DAYS - 1)));
@@ -1497,7 +1612,7 @@ function storeTab() {
   }
   const chart = moneyBars(days, ["app_store", "google_play"].map((id) => ({
     name: STORE_LABEL[id], color: STORE_COLORS[id], values: days.map((d) => Math.round(byDay.get(d)?.[id] || 0)),
-  })), 180, won);
+  })), "KRW");
 
   const from28 = kstDate(-27);
   const apps = salesGroups(SALES, (r) => `${r.store}|${r.app_id}`, (r) => ({ store: r.store, name: r.app_name || r.app_id }));
@@ -1530,15 +1645,16 @@ function storeTab() {
       <td class="num">${a.google_play ? won(a.google_play) : '<span class="muted">—</span>'}</td>
       <td class="num">${fmt(a.units)}</td><td class="num">${fmt(a.refunds)}</td></tr>`))}</tbody></table></div>${moreBar("salesDaily", dailyRows.length)}`;
 
-  return head + storeSyncCards() + `
+  return syncWarn + head + `
     <div class="cards">${cards.map(([label, t, note]) => `
       <div class="card"><div class="label">${label} 매출</div><div class="value">${won(t.krw)}</div>
         ${note ? `<div class="muted" style="font-size:12px;margin-top:2px">${esc(note)}</div>` : ""}${split(t)}</div>`).join("")}</div>
     ${sec("store.chart", `일자별 매출 · 최근 ${SALES_DAYS}일`, chart, { open: true })}
     ${sec("store.apps", "앱별", appTable, { open: true, note: `${fmt(apps.length)}줄` })}
-    ${sec("store.products", "상품별", productTable, { open: true, note: `${fmt(products.length)}줄` })}
+    ${sec("store.products", "상품별", productTable, { note: `${fmt(products.length)}줄` })}
     ${sec("store.countries", "나라별", countryTable, { note: `${fmt(countries.length)}개 나라` })}
-    ${sec("store.daily", `일자별 표 · 최근 ${SALES_DAYS}일`, dailyTable, { open: true, note: `${fmt(dailyRows.length)}일` })}`;
+    ${sec("store.daily", `일자별 표 · 최근 ${SALES_DAYS}일`, dailyTable, { note: `${fmt(dailyRows.length)}일` })}
+    ${syncSec(false)}`;
 }
 
 // ============================================================ 서버 사용량(155)
@@ -1613,12 +1729,12 @@ function usageTab() {
   }
   const mb = (k) => days.map((d) => (byDay.get(d)?.[k] == null ? null : +(Number(byDay.get(d)[k]) / 1024 ** 2).toFixed(1)));
   const sizeChart = lineChart(days, [
-    { name: "DB 크기 MB", color: "#7aa2f7", values: mb("db_bytes") },
-    { name: "디스크 MB", color: "#17b3a8", values: mb("disk_used_bytes") },
-  ], 180);
+    { name: "DB 크기", color: HUE.blue, values: mb("db_bytes") },
+    { name: "디스크", color: HUE.teal, values: mb("disk_used_bytes") },
+  ], { unit: "MB" });
   const mauChart = lineChart(days, [
-    { name: "이번 달 활성 사용자", color: "#e0a64b", values: days.map((d) => byDay.get(d)?.mau ?? null) },
-  ], 160);
+    { name: "이번 달 활성 사용자", color: HUE.blue, values: days.map((d) => byDay.get(d)?.mau ?? null) },
+  ], { unit: "명" });
 
   const table = `<div class="table-scroll"><table style="min-width:640px">
     <thead><tr><th>센 시각</th><th class="num">DB</th><th class="num">파일</th><th class="num">활성 사용자</th>
@@ -1634,6 +1750,9 @@ function usageTab() {
     ${sec("usage.rows", "센 기록", table, { note: `${fmt(USAGE.length)}줄` })}`;
 }
 
+/** 플랫폼 이름. AdMob은 "Android", 앱 기록은 "android"로 주는데 화면에는 AOS와 iOS로 통일해 적는다. */
+const platformText = (p) => PLATFORM_NAMES[String(p || "").toLowerCase()] || String(p || "");
+
 /** AdMob 형식 값(banner, rewarded_interstitial ...)을 사람이 읽는 말로. */
 const AD_FORMAT_LABEL = {
   banner: "배너",
@@ -1646,15 +1765,15 @@ const AD_FORMAT_LABEL = {
 const adFormatText = (f) => AD_FORMAT_LABEL[String(f || "").toLowerCase()] || String(f || "(형식 없음)");
 /** 플랫폼과 형식을 섞은 선 색. 플랫폼으로 색을 나누고 형식으로 진하기를 나눈다. */
 const ADMOB_UNIT_COLORS = {
-  "Android|banner": "#17b3a8",
+  "Android|banner": HUE.teal,
   "Android|rewarded_interstitial": "#0b6d66",
   "Android|rewarded": "#e08a2c",
-  "iOS|banner": "#7aa2f7",
+  "iOS|banner": HUE.blue,
   "iOS|rewarded_interstitial": "#3f63c9",
   "iOS|rewarded": "#b0489a",
 };
 const unitColor = (platform, format) =>
-  ADMOB_UNIT_COLORS[`${platform}|${String(format || "").toLowerCase()}`] || "#9b8bb4";
+  ADMOB_UNIT_COLORS[`${platform}|${String(format || "").toLowerCase()}`] || HUE.gray;
 
 /** 달러 금액을 $1,234.56 꼴로. */
 function usdText(dollars) {
@@ -1667,7 +1786,7 @@ function usdText(dollars) {
 }
 /** AdMob 마이크로 단위(1달러 = 1,000,000)를 $ 글자로. */
 const usd = (micros) => usdText(Number(micros || 0) / 1e6);
-const ADMOB_COLORS = { Android: "#17b3a8", iOS: "#7aa2f7" };
+const ADMOB_COLORS = { Android: HUE.teal, iOS: HUE.blue };
 const WEEKDAY = ["일", "월", "화", "수", "목", "금", "토"];
 /** 2026-10-12 → 10-12 (월). 날짜 글자를 그대로 읽어 요일을 셈한다(브라우저 시간대와 상관없게 UTC로). */
 const dayWithWeekday = (d) => `${d.slice(5)} (${WEEKDAY[new Date(d + "T00:00:00Z").getUTCDay()]})`;
@@ -1685,8 +1804,9 @@ function niceMax(v) {
  * 선 그래프(lineChart)와 같은 마크업·말풍선(lcShow)을 쓴다. 기둥은 lineChart의 점과 같은 자리에 선다.
  * 수익이 하루에 몰리면 선 그래프에서는 나머지 날이 바닥에 깔려 안 보였다. 막대는 작은 날도 기둥으로 남는다.
  */
-/** [money]는 금액 글자를 만드는 함수다. 광고 수익은 달러, 스토어 매출은 원으로 그린다. */
-function moneyBars(labels, series, height = 180, money = usdText) {
+/** [cur]는 통화 코드다. 축과 말풍선이 같은 통화로 적힌다. 전에는 말풍선이 늘 달러라 원화 매출에도 $가 붙었다. */
+function moneyBars(labels, series, cur = "USD", height = 180) {
+  const money = (v) => moneyText(cur, v);
   series = series.filter((sr) => sr.values.some((v) => Number(v) > 0));
   const n = labels.length;
   if (!series.length || !n) return EMPTY_LINE;
@@ -1734,10 +1854,10 @@ function moneyBars(labels, series, height = 180, money = usdText) {
     `<div class="lc-row"><i style="background:${sr.color}"></i><span>${esc(sr.name)}</span><b></b></div>`).join("");
   const legend = series.map((sr) => `<span class="lg"><i style="background:${sr.color}"></i>${esc(sr.name)}</span>`).join("");
   const data = {
-    money: true,
+    cur,
     labels: labels.map(String),
     xs: labels.map((_, i) => px(i)),
-    series: tipSeries.map((sr, k) => ({ values: sr.values.map((v) => Math.round(v * 100) / 100), ys: k ? [] : sr.values.map((v) => py(v)) })),
+    series: tipSeries.map((sr, k) => ({ values: sr.values, ys: k ? [] : sr.values.map((v) => py(v)) })),
   };
   return `<div class="chart lc db" data-lc="${esc(JSON.stringify(data))}">
     <div class="lc-body">
@@ -1819,7 +1939,7 @@ function admobAppSection() {
   const body = `<div class="table-scroll"><table style="min-width:600px">
     <thead><tr><th>앱</th><th>플랫폼</th><th class="num">최근 7일</th><th class="num">최근 28일</th>
       <th class="num">28일 노출</th><th class="num">전체</th></tr></thead>
-    <tbody>${rows.map((a) => `<tr><td>${esc(a.app)}</td><td>${esc(a.platform)}</td>
+    <tbody>${rows.map((a) => `<tr><td>${esc(a.app)}</td><td>${esc(platformText(a.platform))}</td>
       <td class="num">${usd(a.d7)}</td><td class="num"><b>${usd(a.d28)}</b></td>
       <td class="num">${fmt(a.imp28)}</td><td class="num">${usd(a.all)}</td></tr>`).join("")}</tbody></table></div>`;
   return sec("admob.apps", "앱별 예상 수익", body, { open: true, note: `앱 ${fmt(apps)}개 · ${fmt(rows.length)}줄` });
@@ -1845,8 +1965,8 @@ function admobUnitSection() {
   const pctCell = (a, b) => {
     const v = pct(a, b);
     if (v == null) return '<span class="muted">—</span>';
-    if (b >= 20 && v < 70) return `<b style="color:#c0392b">${v}%</b>`;
-    if (b >= 20 && v < 90) return `<b style="color:#b7791f">${v}%</b>`;
+    if (b >= 20 && v < 70) return `<b style="color:var(--danger)">${v}%</b>`;
+    if (b >= 20 && v < 90) return `<b style="color:var(--warn)">${v}%</b>`;
     return `${v}%`;
   };
 
@@ -1868,7 +1988,7 @@ function admobUnitSection() {
     <tbody>${groups.map((g) => {
       const w = span(g, 7), m = span(g, 28);
       return `<tr>
-        <td class="nowrap"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${unitColor(g.platform, g.format)};margin-right:6px"></i>${esc(g.platform)}</td>
+        <td class="nowrap"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${unitColor(g.platform, g.format)};margin-right:6px"></i>${esc(platformText(g.platform))}</td>
         <td class="nowrap">${esc(adFormatText(g.format))}</td>
         <td class="num">${fmt(w.req)}</td><td class="num">${pctCell(w.matched, w.req)}</td>
         <td class="num">${fmt(m.req)}</td><td class="num">${pctCell(m.matched, m.req)}</td>
@@ -1884,7 +2004,7 @@ function admobUnitSection() {
   while (chartSpan < 28 && kstDate(-chartSpan) >= firstDay) chartSpan++;
   const days = Array.from({ length: chartSpan }, (_, i) => kstDate(i - (chartSpan - 1)));
   const series = groups.map((g) => ({
-    name: `${g.platform} ${adFormatText(g.format)}`,
+    name: `${platformText(g.platform)} ${adFormatText(g.format)}`,
     color: unitColor(g.platform, g.format),
     // 요청이 없던 날은 null이다. 0%로 두면 그날 하나도 안 채워진 것처럼 보인다.
     values: days.map((d) => {
@@ -1909,7 +2029,7 @@ function admobUnitSection() {
       <th class="num">예상 수익</th></tr></thead>
     <tbody>${moreRows("admobUnit", rows.map((r) => `<tr>
       <td class="nowrap">${esc(dayWithWeekday(r.day))}${r.day === kstDate(0) ? ' <span class="pill today">오늘</span>' : ""}</td>
-      <td class="nowrap"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${unitColor(r.platform, r.format)};margin-right:6px"></i>${esc(r.platform)}</td>
+      <td class="nowrap"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${unitColor(r.platform, r.format)};margin-right:6px"></i>${esc(platformText(r.platform))}</td>
       <td class="nowrap">${esc(adFormatText(r.format))}</td>
       <td class="num">${fmt(r.req)}</td>
       <td class="num">${fmt(r.imp)}</td>
@@ -1924,7 +2044,7 @@ function admobUnitSection() {
     요청이 스무 건이 안 되는 날은 한두 건으로 크게 흔들리니 요청 수를 같이 보십시오.</div>`;
 
   return sec("admob.unit", "광고 종류별 · 플랫폼과 형식", `${note}${summary}
-    ${sec("admob.unitChart", `일치율 추이 · 쌓인 ${chartSpan}일`, lineChart(days.map(dayWithWeekday), series), { open: true, sub: true })}
+    ${sec("admob.unitChart", `일치율 추이 · 쌓인 ${chartSpan}일`, lineChart(days, series, { unit: "%" }), { open: true, sub: true })}
     ${sec("admob.unitDaily", `일자별 표 · 최근 ${ADMOB_DAYS}일`, daily, { note: `${fmt(rows.length)}줄`, sub: true })}`,
     { open: true });
 }
@@ -1977,7 +2097,7 @@ function payoutSection(by) {
     </table></div>`;
 
   return sec("admob.payouts", "확정 수익 적어 두기", body,
-             { note: PAYOUTS.length ? `${fmt(PAYOUTS.length)}달 적음` : "아직 없음" });
+             { open: true, note: PAYOUTS.length ? `${fmt(PAYOUTS.length)}달 적음` : "아직 없음" });
 }
 
 /** 한 달의 확정액을 적거나 고친다. 달러로 받아 마이크로로 보낸다. */
@@ -2023,7 +2143,8 @@ async function deletePayout(month) {
  * 「주의」 **키가 없으면 켬이다.** 앱도 같은 판단을 한다.
  * 1.8.3 이하 앱은 이 값을 모르고 코드에 박힌 2026-11-27까지 쉰다.
  *
- * 수익을 못 불러와도 스위치는 보여야 해서 admobTab의 오류 갈래보다 먼저 그린다.
+ * 수익을 못 불러와도 스위치는 보여야 해서 admobTab의 오류 갈래에도 이 칸을 넣는다.
+ * 날마다 보는 화면의 맨 위에 있으면 잘못 누르기 쉬워 마지막 하위 탭에 둔다(2026-12-16).
  */
 function adsSwitch() {
   const on = CONFIG?.ads?.enabled !== false;
@@ -2053,12 +2174,22 @@ async function toggleAds() {
   return ok;
 }
 
-function admobTab(err) {
-  return adsSwitch() + admobBody(err);
+/** 요약 위의 광고 상태 한 줄. 꺼져 있으면 눈에 띄는 칸으로 바뀐다. */
+function adsState() {
+  const on = CONFIG?.ads?.enabled !== false;
+  const go = `<span class="go-link"${goAttr({ pane: "admob:switch" })}><b>광고 켜고 끄기</b></span>`;
+  return on ? `<div class="muted" style="font-size:12.5px;margin-bottom:6px">앱 광고 켜짐 · ${go}</div>`
+            : `<div class="notice">앱 광고가 <b>꺼져 있습니다</b>. 앱이 광고를 요청하지 않아 수익이 쌓이지 않습니다. ${go}</div>`;
 }
 
-function admobBody(err) {
-  if (err) return loadFail("광고 수익을 불러오지 못했습니다.", err, "117_admob_daily.sql · Edge Function admob-sync");
+function admobTab(err) {
+  const viewers = ["viewers", "광고 본 사람", adViewersSection()];
+  const sw = ["switch", "광고 켜고 끄기", adsSwitch()];
+  if (err) {
+    return panes("admob", [
+      ["sum", "요약", adsState() + loadFail("광고 수익을 불러오지 못했습니다.", err, "117_admob_daily.sql · Edge Function admob-sync")],
+      viewers, sw]);
+  }
   const by = admobByDay();
   // 오늘부터 n일 동안(오늘 포함)의 합
   const span = (from, n) => {
@@ -2069,7 +2200,7 @@ function admobBody(err) {
     }
     return t;
   };
-  const split = (t) => `<div class="muted" style="font-size:12px;margin-top:4px">Android ${usd(t.Android)} · iOS ${usd(t.iOS)} · 노출 ${fmt(t.imp)}</div>`;
+  const split = (t) => `<div class="muted" style="font-size:12px;margin-top:4px">AOS ${usd(t.Android)} · iOS ${usd(t.iOS)} · 노출 ${fmt(t.imp)}</div>`;
   // **받은 줄 전부의 합**(사용자 요청, 2026-10-20). 기간 카드와 달리 견줄 상대가 없다.
   // 집계가 시작된 날을 같이 적어 「언제부터의 합인지」 알 수 있게 한다.
   const all = { earn: 0, imp: 0, Android: 0, iOS: 0 };
@@ -2106,14 +2237,14 @@ function admobBody(err) {
 
   // 그래프: 최근 28일, 오래된 날부터. 받은 줄이 없는 날은 0이다.
   const days = Array.from({ length: 28 }, (_, i) => kstDate(i - 27));
-  const val = (d, k) => Math.round(((by.get(d)?.[k] || 0) / 1e6) * 100) / 100;
+  const val = (d, k) => (by.get(d)?.[k] || 0) / 1e6;
 
   // 표는 지금처럼 최근 ADMOB_DAYS일만 본다. 총 수익을 내려고 전부 받지만 표까지 길어질 이유는 없다.
   const tableFrom = kstDate(-(ADMOB_DAYS - 1));
   const rows = [...by.values()].filter((a) => a.day >= tableFrom).sort((a, b) => (a.day < b.day ? 1 : -1));
   const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 + "%" : "—");
   const table = rows.length ? `<div class="table-scroll"><table style="min-width:720px">
-    <thead><tr><th>날짜</th><th class="num">예상 수익</th><th class="num">Android</th><th class="num">iOS</th>
+    <thead><tr><th>날짜</th><th class="num">예상 수익</th><th class="num">AOS</th><th class="num">iOS</th>
       <th class="num">요청</th><th class="num">노출</th><th class="num">일치율${infoTip("광고를 달라고 한 요청 중 광고가 실제로 돌아온 비율입니다.")}</th>
       <th class="num">eCPM${infoTip("노출 1,000번당 예상 수익입니다.")}</th><th class="num">클릭</th></tr></thead>
     <tbody>${moreRows("admob", rows.map((a) => `<tr${!a.earn && !a.imp ? ' class="muted"' : ""}>
@@ -2129,24 +2260,27 @@ function admobBody(err) {
     </tr>`))}</tbody></table></div>${moreBar("admob", rows.length)}`
     : `<div class="empty">아직 받은 광고 수익이 없습니다</div>`;
 
-  return `
+  const summary = `${adsState()}
     <div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">
       AdMob이 추정한 <b>예상 수익</b>입니다(USD, 서울 날짜). 1시간마다 새로 받습니다${last ? ` · 마지막으로 받은 시각 ${esc(fmtDateTime(last))}` : ""}.<br>
-      <b>확정 수익은 AdMob API가 주지 않습니다.</b> 리포트에는 예상치뿐이라 결제 화면에서 확정되면 아래 「확정 수익 적어 두기」에 손으로 적습니다.</div>
+      <b>확정 수익은 AdMob API가 주지 않습니다.</b> 리포트에는 예상치뿐이라 결제 화면에서 확정되면 <span class="go-link"${goAttr({ pane: "admob:paid" })}>「확정 수익」</span>에 손으로 적습니다.</div>
     <div class="cards">${cards.map(([label, t, b, vsLabel, kind]) => `
       <div class="card"><div class="label">${label}</div><div class="value">${usd(t.earn)}</div>
         <div style="margin-top:2px">${vs(t, b, vsLabel)}</div>${kind === "paid"
           ? `<div class="muted" style="font-size:12px;margin-top:4px">아직 확정 안 된 몫 ${usd(Math.max(0, all.earn - t.earn))}</div>`
           : split(t)}</div>`).join("")}</div>
     ${sec("admob.chart", "일자별 예상 수익 · 최근 28일", moneyBars(days, [
-      { name: "Android", color: ADMOB_COLORS.Android, values: days.map((d) => val(d, "Android")) },
+      { name: "AOS", color: ADMOB_COLORS.Android, values: days.map((d) => val(d, "Android")) },
       { name: "iOS", color: ADMOB_COLORS.iOS, values: days.map((d) => val(d, "iOS")) },
     ]), { open: true })}
-    ${admobAppSection()}
-    ${admobUnitSection()}
-    ${adViewersSection()}
-    ${sec("admob.daily", `일자별 표 · 최근 ${ADMOB_DAYS}일`, table, { open: true, note: `${fmt(rows.length)}일` })}
-    ${payoutSection(by)}`;
+    ${sec("admob.daily", `일자별 표 · 최근 ${ADMOB_DAYS}일`, table, { note: `${fmt(rows.length)}일` })}`;
+  return panes("admob", [
+    ["sum", "요약", summary],
+    ["split", "앱·종류별", admobAppSection() + admobUnitSection()],
+    viewers,
+    ["paid", "확정 수익", payoutSection(by)],
+    sw,
+  ]);
 }
 
 function purchasesTab(err) {
@@ -2156,14 +2290,18 @@ function purchasesTab(err) {
       결제 기록은 서버에 남기기 시작한 앱부터 쌓입니다. 그 전 결제는 여기에 나오지 않습니다.</div>`;
   }
 
-  // 통화가 여럿이면 통화마다 선을 하나씩 그린다.
+  // 통화가 여럿이면 단위가 달라 한 그림에 못 쌓는다. 통화마다 그림을 하나씩 그린다.
   const currencies = [...new Set(PAY_DAILY.map((r) => r.currency))];
-  const days = [...new Set(PAY_DAILY.map((r) => r.day))].sort();
-  const colors = ["#17b3a8", "#d9a441", "#7aa2f7", "#d95757"];
-  const series = currencies.map((cur, i) => ({
-    name: cur, color: colors[i % colors.length],
-    values: days.map((d) => Number(PAY_DAILY.find((r) => r.day === d && r.currency === cur)?.revenue || 0)),
-  }));
+  // 결제가 없던 날도 자리를 비워 둔다. 있는 날만 이으면 며칠 건너뛴 것이 안 보인다.
+  // 서버는 「지금부터 30일 전」부터 주므로 맨 앞에 하루가 더 올 수 있다. 카드 합계와 맞게 그날도 넣는다.
+  const firstDay = PAY_DAILY.reduce((a, r) => (String(r.day) < a ? String(r.day) : a), kstDate(-29));
+  const days = [];
+  for (let i = 0; ; i++) { const d = kstDate(-i); if (d < firstDay) break; days.unshift(d); }
+  const charts = currencies.map((cur) => {
+    const by = new Map(PAY_DAILY.filter((r) => r.currency === cur).map((r) => [String(r.day), Number(r.revenue || 0)]));
+    return (currencies.length > 1 ? `<h3 class="sub">${esc(cur)}</h3>` : "")
+      + moneyBars(days, [{ name: "매출", color: HUE.teal, values: days.map((d) => by.get(d) || 0) }], cur);
+  }).join("");
 
   const totals = currencies.map((cur) => {
     const rows = PAY_DAILY.filter((r) => r.currency === cur);
@@ -2175,38 +2313,35 @@ function purchasesTab(err) {
     <div class="cards">
       ${totals.map((t) => `<div class="card">
         <div class="label">최근 30일 매출 · ${esc(t.cur)}</div>
-        <div class="value">${fmt(Math.round(t.revenue))}</div></div>`).join("")}
-      <div class="card"><div class="label">결제 건수</div>
+        <div class="value">${money(t.revenue, t.cur)}</div>
+        <div class="muted" style="font-size:12px">${fmt(t.orders)}건</div></div>`).join("")}
+      <div class="card"><div class="label">결제 건수 · 최근 ${PAY_LEDGER_LIMIT}건 안</div>
         <div class="value">${fmt(PAY_LEDGER.length)}</div></div>
-      <div class="card"><div class="label">결제한 회원</div>
+      <div class="card"><div class="label">결제한 회원 · 최근 ${PAY_LEDGER_LIMIT}건 안</div>
         <div class="value">${fmt(new Set(PAY_LEDGER.map((r) => r.profile_id)).size)}</div></div>
     </div>
 
-    <h2>날마다 매출 · 최근 30일</h2>
-    ${days.length ? lineChart(days, series) : `<div class="empty">아직 없습니다</div>`}
-
-    <h2>달마다 매출</h2>
+    ${sec("pay.daily", "일자별 매출 · 최근 30일", charts || `<div class="empty">최근 30일에 결제가 없습니다</div>`, { open: true })}
+    ${sec("pay.monthly", "월별 매출 · 최근 12개월", `
     <div class="table-scroll"><table style="min-width:420px">
       <thead><tr><th>월</th><th>통화</th><th class="num">매출</th>
         <th class="num">건수</th><th class="num">인원</th></tr></thead>
       <tbody>${PAY_MONTHLY.map((r) => `<tr>
         <td>${esc(r.month)}</td><td class="muted">${esc(r.currency)}</td>
-        <td class="num">${fmt(Math.round(r.revenue))}</td>
+        <td class="num">${money(r.revenue, r.currency)}</td>
         <td class="num">${fmt(r.orders)}</td><td class="num">${fmt(r.buyers)}</td>
-      </tr>`).join("")}</tbody></table></div>
-
-    <h2>상품마다</h2>
+      </tr>`).join("")}</tbody></table></div>`, { open: true })}
+    ${sec("pay.products", "상품별 매출 · 전체 기간", `
     <div class="table-scroll"><table style="min-width:520px">
       <thead><tr><th>상품</th><th>종류</th><th>통화</th><th class="num">매출</th>
         <th class="num">건수</th><th class="num">인원</th></tr></thead>
       <tbody>${PAY_PRODUCT.map((r) => `<tr>
         <td>${productName(r.product_id)}</td><td class="muted">${esc(PRODUCT_KINDS[r.kind] || r.kind)}</td>
         <td class="muted">${esc(r.currency)}</td>
-        <td class="num">${fmt(Math.round(r.revenue))}</td>
+        <td class="num">${money(r.revenue, r.currency)}</td>
         <td class="num">${fmt(r.orders)}</td><td class="num">${fmt(r.buyers)}</td>
-      </tr>`).join("")}</tbody></table></div>
-
-    <h2>결제 하나하나 · 최근 200건</h2>
+      </tr>`).join("")}</tbody></table></div>`, { open: true })}
+    ${sec("pay.ledger", `결제 하나하나 · 최근 ${PAY_LEDGER_LIMIT}건`, `
     <div class="table-scroll"><table>
       <thead><tr><th>시각</th><th>회원</th><th>상품</th><th class="num">코인</th>
         <th class="num">금액</th><th>기기</th></tr></thead>
@@ -2217,7 +2352,7 @@ function purchasesTab(err) {
         <td class="num">${r.coins ? fmt(r.coins) : "—"}</td>
         <td class="num">${money(r.amount, r.currency)}</td>
         <td class="muted">${esc(PLATFORM_NAMES[r.store] || r.store)}</td>
-      </tr>`))}</tbody></table></div>${moreBar("ledger", PAY_LEDGER.length)}`;
+      </tr>`))}</tbody></table></div>${moreBar("ledger", PAY_LEDGER.length)}`, { open: true })}`;
 }
 
 // 공지가 앱에 보이는 방식(099). 작성 창 안내와 목록 위 안내가 같은 문장을 읽는다.
@@ -2228,9 +2363,8 @@ function noticesTab(err) {
   const now = Date.now();
   const when = (v) => fmtDateTime(v);   // 114 시각 표시는 fmtDateTime 하나로. 한국시간이다
   return `<div class="toolbar">
-      <span class="muted" style="font-size:12.5px">${NOTICE_HOW}</span>
-      <div style="flex:1"></div>
       <button class="sm" id="newNotice">공지 쓰기</button>
+      <span class="muted" style="font-size:12.5px">모든 공지는 우편함에 들어가고, 창으로 뜨는 것은 가장 최근 하나입니다.</span>
     </div>
     ${!NOTICES.length ? `<div class="empty">등록된 공지가 없습니다</div>` : `
     <div class="table-scroll"><table>
@@ -2249,7 +2383,8 @@ function noticesTab(err) {
             <input type="checkbox" data-noticepopup="${n.id}" ${n.popup ? "checked" : ""}><span>${n.popup ? "창으로도 띄움" : "우편함에만"}</span></label>`}</td>
           <td><button class="danger sm" data-delnotice="${n.id}">삭제</button></td>
         </tr>`;
-      }).join("")}</tbody></table></div>`}`;
+      }).join("")}</tbody></table></div>`}
+    ${help("notices", NOTICE_HOW)}`;
 }
 
 // 관리자 창이 아닌 곳에서 만든 발송 줄의 표시(push_messages.source, 099·110). admin은 표시가 없다.
@@ -2296,21 +2431,7 @@ function pushTab(err) {
     return inQuiet(now) ? `<span class="pill">${QUIET_END}에 나감</span>` : '<span class="pill">곧 나감</span>';
   };
   const pending = PUSHES.filter((m) => !m.sent_at).length;
-  return `<div class="toolbar">
-      <span class="muted" style="font-size:12.5px">휴대폰 알림으로 나갑니다. <b>보낸 뒤에는 되돌릴 수 없습니다</b>.
-        <b>앱에서 광고성 정보 알림을 켠 사람에게만</b> 갑니다. 1.4.2부터 생긴 설정이고 처음에는 꺼져 있습니다.
-        한국시간 ${QUIET_TEXT}에는 보내지 않고 ${QUIET_END}에 모아서 내보냅니다.
-        광고성 정보라면 제목 앞 「(광고)」와 본문 끝 수신거부 안내를 서버가 붙이고, 서비스 안내에는 붙이지 않습니다.${pending ? ` 아직 안 나간 푸시 ${fmt(pending)}건.` : ""}</span>
-      <div style="flex:1"></div>
-      <button class="sm" id="newPush">푸시 보내기</button>
-    </div>
-    <h3 style="margin:18px 0 6px">날마다 보낸 수 · 눌러서 연 수
-      <select id="pushDays" style="margin-left:8px">${[7, 30, 90].map((d) =>
-        `<option value="${d}" ${d === PUSH_DAYS ? "selected" : ""}>최근 ${d}일</option>`).join("")}</select></h3>
-    ${pushDailyTable()}
-    <h3 id="pushHours" style="margin:22px 0 6px">몇 시에 눌러서 열었나</h3>
-    ${pushHoursView()}
-    <h3 style="margin:22px 0 6px">보낸 푸시와 예약</h3>
+  const list = `
     ${!PUSHES.length ? `<div class="empty">보낸 푸시가 없습니다</div>` : `
     <div class="table-scroll"><table>
       <thead><tr><th>만든 때</th><th>제목</th><th>본문</th><th>받을 사람</th><th>나갈 시각</th><th>결과</th><th class="num">눌러서 연 수</th><th>관리</th></tr></thead>
@@ -2323,11 +2444,22 @@ function pushTab(err) {
           <td class="muted">${when(m.scheduled_at)}</td>
           <td>${status(m)}</td>
           <td class="num" style="white-space:nowrap">${m.sent_at ? `${fmt(m.opens || 0)}회<div class="muted" style="font-size:11px">${pct(m.opens || 0, m.sent_count)}</div>
-            <button class="ghost sm" data-hourpush="${m.id}" title="이 푸시를 몇 시에 눌러서 열었는지 아래 표로 봅니다">몇 시에 열었나</button>` : '<span class="muted">—</span>'}</td>
-          <td style="white-space:nowrap">${m.sent_at ? "" : `<button class="sm" data-editpush="${m.id}">고치기</button>
+            <button class="ghost sm" data-hourpush="${m.id}" title="이 푸시를 몇 시에 눌러서 열었는지 아래 그래프로 봅니다">연 시각</button>` : '<span class="muted">—</span>'}</td>
+          <td><div class="actions" style="max-width:120px">${m.sent_at ? "" : `<button class="sm" data-editpush="${m.id}">고치기</button>
               <button class="danger sm" data-cancelpush="${m.id}">보내지 않기</button>`}
-            <button class="ghost sm" data-copypush="${m.id}" title="받을 사람과 문구를 그대로 채운 새 보내기 창을 엽니다">같은 내용으로 새로</button></td>
+            <button class="ghost sm" data-copypush="${m.id}" title="받을 사람과 문구를 그대로 채운 새 보내기 창을 엽니다">같은 내용으로 새로</button></div></td>
         </tr>`))}</tbody></table></div>${moreBar("push", PUSHES.length)}`}`;
+  return `<div class="toolbar">
+      <button class="sm" id="newPush">푸시 보내기</button>
+      <span class="muted" style="font-size:12.5px"><b>보낸 뒤에는 되돌릴 수 없습니다.</b> 앱에서 알림을 켠 사람에게만 갑니다.${pending ? ` 아직 안 나간 푸시 ${fmt(pending)}건.` : ""}</span>
+    </div>
+    ${sec("push.list", "보낸 푸시와 예약", list, { open: true, note: `${fmt(PUSHES.length)}건` })}
+    ${sec("push.daily", "일자별 보낸 수 · 눌러서 연 수", `<div class="toolbar"><select id="pushDays">${[7, 30, 90].map((d) =>
+      `<option value="${d}" ${d === PUSH_DAYS ? "selected" : ""}>최근 ${d}일</option>`).join("")}</select></div>${pushDailyTable()}`)}
+    ${sec("push.hours", "눌러서 연 시각", pushHoursView())}
+    ${help("push", `<b>앱에서 광고성 정보 알림을 켠 사람에게만</b> 갑니다. 1.4.2부터 생긴 설정이고 처음에는 꺼져 있습니다.
+      <br>한국시간 ${QUIET_TEXT}에는 보내지 않고 ${QUIET_END}에 모아서 내보냅니다.
+      <br>광고성 정보라면 제목 앞 「(광고)」와 본문 끝 수신거부 안내를 서버가 붙이고, 서비스 안내에는 붙이지 않습니다.`)}`;
 }
 
 // ------------------------------------------------------------------ 동작
@@ -3822,7 +3954,7 @@ function updateTab(err) {
         <div class="muted" id="latestv_${p}" style="font-size:12px">${esc(buildVersionText(p, g("latest_version", p)))}</div></td>
       <td><input type="text" id="url_${p}" value="${esc(url(p))}" placeholder="앱 스토어 페이지 주소" style="width:100%"></td>
     </tr>`;
-  // 칸이 길어 하위 탭으로 나눴다(2026-10-08). 여섯 칸을 다 그려 두고 고른 칸만 보인다.
+  // 칸이 길어 하위 탭으로 나눴다(2026-10-08). 칸을 다 그려 두고 고른 칸만 보인다.
   // 저장 버튼과 입력칸이 늘 문서에 있어서 저장 함수(saveVersions 등)와 배선은 예전 그대로다.
   // 칸을 옮겨도 아직 저장하지 않은 입력이 사라지지 않는다.
   const pane = (id, html) => `<div class="upd-pane" data-upd="${id}"${UPD_VIEW === id ? "" : " hidden"}>${html}</div>`;
@@ -3851,6 +3983,7 @@ function updateTab(err) {
     <div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">1.5.0을 낼 때 할 일: 새 앱이 충분히 퍼지면 최소 빌드를 올려 1.4.4에 남은 오늘의 퍼즐 도구 사용 길을 닫습니다.
       이벤트 번호가 여섯 자리가 되기 전에도 올립니다.</div>
 
+    `) + pane("maint", `
     <h2>점검 모드</h2>
     ${maintenanceBanner()}
     <div class="notice">
@@ -3866,7 +3999,7 @@ function updateTab(err) {
       <!-- input[type=text]은 줄바꿈을 담지 못해 엔터를 쳐도 한 줄로 붙었다
            (사용자 제보). 앱은 두 줄 이상도 그대로 그리므로 textarea로 바꾼다. -->
       <textarea id="maintMsg" rows="2" placeholder="앱에 띄울 안내 문구. 비우면 기본 문구, 줄을 바꿔 써도 됩니다"
-                style="flex:1;resize:vertical;font:inherit">${esc(CONFIG?.maintenance?.message || "")}</textarea>
+                style="flex:1 1 220px;resize:vertical;font:inherit">${esc(CONFIG?.maintenance?.message || "")}</textarea>
       <button class="sm" id="saveMaint">저장</button>
     </div>
     <div id="maintI18n" style="margin:-4px 0 10px"></div>
@@ -3923,7 +4056,7 @@ function updateTab(err) {
 }
 
 /** 업데이트·게임 설정의 하위 탭. 고른 칸은 기기에 적어 두고 다음에 열 때 그 칸부터 보인다. */
-const UPD_VIEWS = [["ver", "버전·점검"], ["daily", "기록전"], ["number", "숫자 퍼즐"], ["twodog", "두 마리"], ["level", "레벨 판·코인"],
+const UPD_VIEWS = [["ver", "버전"], ["maint", "점검"], ["daily", "기록전"], ["number", "숫자 퍼즐"], ["twodog", "두 마리"], ["level", "레벨 판·코인"],
                    ["missions", "미션"], ["notify", "알림"], ["etc", "기타"]];
 const UPD_STORE = "dogadm.updateView";
 let UPD_VIEW = (() => { const v = loadStore(UPD_STORE, "ver"); return UPD_VIEWS.some(([k]) => k === v) ? v : "ver"; })();
@@ -3937,34 +4070,60 @@ let UPD_VIEW = (() => { const v = loadStore(UPD_STORE, "ver"); return UPD_VIEWS.
  * 예전에는 탭 9개가 한 줄에 늘어서 있었다. 좁은 화면에서는 가로로 밀려 나 뒤쪽 탭이
  * 안 보였고, "지금 어디를 보는지"보다 "무엇이 있는지" 찾는 데 시간이 더 들었다.
  *
- * 순서는 자주 쓰는 것부터다(사용자 지시): 차트 → 같이하기 → 회원.
- * 나머지는 **결로 묶었다.**
- *   기록 — 지나간 걸 훑어보는 자리(읽기 전용): 행동 로그·구매·관리 기록
- *   운영 — 앱에 지시를 내리는 자리(설정을 바꿈): 업데이트·공지·서버 상태
- * 이 구분이 있으면 "위험한 버튼이 어디 있나"를 메뉴 이름만 보고 안다.
+ * 2026-12-16에 열 개이던 것을 여덟 개로 묶었다(사용자 요청). 앞쪽이 날마다 보는 것이다.
+ *   차트, 광고 수익, 결제: 오늘 어땠나. 광고와 결제 옆에는 오늘 금액이 붙는다(사용자 지시, 2026-10-15).
+ *   게임, 회원, 공지·푸시: 무엇을 열고, 누구에게 주고, 무엇을 알리나.
+ *   설정: 앱의 동작을 바꾸는 자리. 저장하면 사용자에게 닿는 것은 여기 모았다.
+ *   상태·기록: 이상한 것이 있나, 무슨 일이 있었나. 읽기가 중심이다.
  */
 const NAV = [
   { id: "charts", label: "차트" },
-  { id: "ranking", label: "랭킹" },
-  { id: "liveevents", label: "이벤트" },
-  // 광고 수익은 자주 보는 화면이라 기록 묶음에서 꺼내 최상위로 올렸다(사용자 지시, 2026-10-15).
   { id: "admob", label: "광고 수익", today: "admob" },
-  // 결제도 자주 본다. 광고 수익 옆으로 꺼냈다(사용자 지시, 2026-10-15). 두 메뉴 옆에 오늘 금액을 붙인다(navToday).
-  { id: "purchases", label: "결제", today: "pay" },
-  // 두 스토어 판매 보고서. 모든 앱을 같이 본다(154, 사용자 요청, 2026-12-07).
-  { id: "store", label: "스토어 매출", dot: "store" },
-  { label: "같이하기", items: [["versus", "현황"], ["versusset", "설정"]] },
-  { label: "회원", items: [["players", "회원 목록"], ["visitors", "일자별 접속"], ["rewards", "보상"],
-                          ["special", "특별 계정"], ["admins", "관리 계정"]] },
-  { label: "기록", items: [["events", "앱 사용 기록"], ["audit", "관리 기록"]] },
-  // 월간 패스는 131·134가 있어야 열린다. 2026-10-22에 운영에도 들어간 것을 확인하고
-  // 개발 전용 조건을 뺐다. 그전에는 운영 어드민에서 이 메뉴가 아예 보이지 않았다.
-  { label: "운영", items: [["anomaly", "이상 징후"], ["update", "업데이트·게임 설정"],
-                          ["notices", "공지"], ["push", "푸시"], ["pass", "월간 패스"],
-                          ["server", "서버 상태"],
-                          // Supabase 사용량을 직접 세어 본다(155, 사용자 요청, 2026-12-08).
-                          ["usage", "서버 사용량"]] },
+  // 두 스토어 판매 보고서(154)는 모든 앱을 같이 본다. 결제 기록은 이 앱이 서버에 남긴 것이다.
+  { label: "결제", today: "pay", dot: "store", items: [["purchases", "결제 기록"], ["store", "스토어 매출"]] },
+  { label: "게임", items: [["ranking", "랭킹"], ["liveevents", "이벤트"], ["versus", "같이하기"], ["pass", "월간 패스"]] },
+  { label: "회원", items: [["players", "회원 목록"], ["visitors", "일자별 접속"], ["rewards", "보상"], ["special", "특별 계정"]] },
+  { label: "공지·푸시", items: [["notices", "공지"], ["push", "푸시"]] },
+  { label: "설정", items: [["update", "업데이트·게임 설정"], ["versusset", "같이하기 설정"], ["admins", "관리 계정"]] },
+  { label: "상태·기록", items: [["anomaly", "이상 징후"], ["server", "서버 상태"], ["usage", "서버 사용량"],
+                                ["events", "앱 사용 기록"], ["audit", "관리 기록"]] },
 ];
+
+/** 화면 이름 아래 한 줄. 무엇을 보는 곳인지 적는다. 좁은 화면에서는 이름만 보인다. */
+const PAGE_DESC = {
+  charts: "오늘 숫자와 최근 흐름",
+  admob: "AdMob이 추정한 수익 · 모든 앱 · 달러",
+  purchases: "DogPuzzle 앱이 서버에 남긴 결제",
+  store: "두 스토어 판매 보고서 · 모든 앱 · 원화 추정",
+  ranking: "날짜마다 순위와 보상표",
+  liveevents: "산책길 이벤트 일정과 순위",
+  versus: "대전과 협동의 방, 신고, 통계",
+  pass: "달마다 파는 패스와 판 색 테마",
+  players: "찾기, 정렬, 한 사람씩 관리",
+  visitors: "날마다 앱을 켠 회원",
+  rewards: "관리자가 준 보상과 랭킹 보상",
+  special: "시험 계정, 시험 광고, 점수 막은 회원",
+  notices: "우편함과 앱 켤 때 뜨는 창",
+  push: "휴대폰 알림 보내기와 결과",
+  update: "앱 버전, 점검, 게임 규칙",
+  versusset: "같이하기와 장난 켜고 끄기",
+  admins: "이 화면에 들어올 수 있는 계정",
+  anomaly: "지금 살펴볼 것",
+  server: "서버 업데이트, 기기 옮기기 코드, 정리",
+  usage: "DB, 저장소, 활성 사용자",
+  events: "앱이 보낸 사용 기록 · 최근 14일",
+  audit: "관리자가 한 일",
+};
+
+/** 메뉴 이름. 묶음 안에 있으면 [묶음, 이름], 아니면 [빈 글자, 이름]. */
+function pageName(tab) {
+  for (const g of NAV) {
+    if (g.id === tab) return ["", g.label];
+    const it = g.items?.find(([id]) => id === tab);
+    if (it) return [g.label, it[1]];
+  }
+  return ["", tab];
+}
 
 let SRV = null, WINNERS = [], TRANSFERS = [], COIN_AUDIT = [];
 /** 최근 랭킹 보상 지급(107 admin_rank_grants). 못 읽었으면 null. */
@@ -4045,15 +4204,15 @@ function rankingTab(err) {
 
   const days = RANK_STATS.map((r) => String(r.day).slice(5, 10));
   const charts = RANK_STATS.length ? `
-    <h3 class="sub" style="margin-top:4px">날마다 점수를 낸 사람</h3>
+    <h3 class="sub" style="margin-top:4px">일자별 점수를 낸 사람</h3>
     ${lineChart(days, [
-      { name: "점수를 낸 사람", color: "#7aa2f7", values: RANK_STATS.map((r) => Number(r.players)) },
+      { name: "점수를 낸 사람", color: HUE.blue, values: RANK_STATS.map((r) => Number(r.players)) },
     ])}
-    <h3 class="sub">날마다 최고 · 평균 · 가운데 사람 점수</h3>
+    <h3 class="sub">일자별 최고 · 평균 · 가운데 사람 점수</h3>
     ${lineChart(days, [
-      { name: "최고", color: "#d9a441", values: RANK_STATS.map((r) => Number(r.top_score)) },
-      { name: "평균", color: "#17b3a8", values: RANK_STATS.map((r) => Number(r.avg_score)) },
-      { name: "가운데 사람", color: "#9a8cff", values: RANK_STATS.map((r) => Number(r.median_score)) },
+      { name: "최고", color: HUE.gold, values: RANK_STATS.map((r) => Number(r.top_score)) },
+      { name: "평균", color: HUE.teal, values: RANK_STATS.map((r) => Number(r.avg_score)) },
+      { name: "가운데 사람", color: HUE.purple, values: RANK_STATS.map((r) => Number(r.median_score)) },
     ])}`
     : `<div class="empty">모은 숫자가 없습니다</div>`;
 
@@ -4093,19 +4252,8 @@ function rankingTab(err) {
     </div>` : "";
 
   return `
-    <div class="notice">
-      <b>앱 랭킹 화면과 같은 목록입니다.</b> 그 날짜에 점수를 1점 이상 낸 사람만 셉니다.
-      점수가 0인 사람까지 들어 있는 회원 목록과는 인원이 다릅니다.
-      <br>앱은 이 중 <b>100명까지</b> 보여 줍니다. 그보다 아래인 사람은 앱에서
-      「내 순위 N위」 줄로만 자기 등수를 봅니다.
-      <br><b>지난 날짜도 정확합니다.</b> 날짜마다 점수를 따로 남기므로, 그 사람이 다음 날 다시 들어와도
-      지난 날짜의 점수는 그대로 있습니다.
-      ${RANK_SINCE
-        ? `기록은 <b>${RANK_SINCE}</b>부터 있습니다. 그 전 날짜는 1~10등만
-           「운영 → 서버 상태」의 최근에 나간 랭킹 보상 표에 남아 있습니다.`
-        : `<b>서버가 아직 날짜마다 점수를 남기지 않습니다.</b> 지금 보이는 지난 날짜는
-           그 뒤로 다시 들어오지 않은 사람만 남은 숫자라 참고만 하세요. 개발 담당에게 전할 단서: 080`}
-    </div>
+    ${RANK_SINCE ? "" : `<div class="notice"><b>서버가 아직 날짜마다 점수를 남기지 않습니다.</b> 지금 보이는 지난 날짜는
+      그 뒤로 다시 들어오지 않은 사람만 남은 숫자라 참고만 하세요. 개발 담당에게 전할 단서: 080</div>`}
     <div class="toolbar">
       <input type="date" id="rankDate" value="${day}" max="${today}"
              ${RANK_SINCE ? `min="${RANK_SINCE}"` : ""}>
@@ -4114,8 +4262,8 @@ function rankingTab(err) {
       <span class="muted">보는 날짜 ${day} · 한국시간</span>
     </div>
     ${cards}
-    ${sec("rank.today.charts", "날마다 점수를 낸 사람 · 최고 · 평균 · 최근 14일", charts)}
-    ${sec("rank.today.list", `점수를 낸 사람 · ${fmt(RANK_TOTAL)}명`, `${paging}${rows}${paging}`, { open: true })}`;
+    ${sec("rank.today.list", `점수를 낸 사람 · ${fmt(RANK_TOTAL)}명`, `${paging}${rows}${paging}`, { open: true })}
+    ${sec("rank.today.charts", "일자별 점수를 낸 사람 · 최고 · 평균 · 최근 14일", charts)}`;
 }
 
 /**
@@ -4298,7 +4446,7 @@ function visitorsTab() {
     ? loadFail("그날 접속한 회원을 불러오지 못했습니다.", VISITORS_ERR, "153_admin_daily_visitors.sql")
     : VISITORS.length ? `<div class="table-scroll"><table class="tbl"><thead><tr>
         <th>닉네임</th><th>플랫폼</th><th>앱 버전</th><th>처음 켬</th><th>마지막 켬</th><th class="num">켠 횟수</th><th></th>
-      </tr></thead><tbody>${VISITORS.map((r) => `<tr>
+      </tr></thead><tbody>${moreRows(`visitors|${VISIT_DAY}`, VISITORS.map((r) => `<tr>
         <td><button class="plink" data-member="${esc(r.profile_id)}">${esc(r.username || String(r.profile_id).slice(0, 8))}</button></td>
         <td>${esc(PLATFORM_NAMES[r.platform] || r.platform || "—")}</td>
         <td class="nowrap">${esc(r.app_version || "—")}</td>
@@ -4306,14 +4454,14 @@ function visitorsTab() {
         <td class="nowrap">${esc(fmtTime(r.last_at))}</td>
         <td class="num">${fmt(r.opens)}</td>
         <td class="nowrap">${r.is_new ? '<span class="pill today">신규</span>' : ""}${r.is_test ? ' <span class="pill dim">시험</span>' : ""}</td>
-      </tr>`).join("")}</tbody></table></div>`
+      </tr>`))}</tbody></table></div>${moreBar(`visitors|${VISIT_DAY}`, VISITORS.length)}`
     : '<div class="empty">이날 앱을 켠 회원이 없습니다</div>';
 
   const people = new Set(VISITORS.filter((r) => !r.is_test).map((r) => r.profile_id)).size;
   // 고른 날의 회원을 위에 둔다. 날짜 목록이 한 달치라 아래에 두면 누를 때마다 한참 내려가야 했다.
   return sec("visitors.who", `${esc(dayWithWeekday(VISIT_DAY || today))} 접속한 회원`, whoBody,
              { open: true, note: VISITORS_ERR ? "" : `${fmt(people)}명` })
-       + sec("visitors.days", "날마다 접속한 회원 수", dayBody, { open: true });
+       + sec("visitors.days", "일자별 접속한 회원 수", dayBody, { open: true });
 }
 
 async function loadAdmins() {
@@ -4345,12 +4493,14 @@ function adminsTab() {
                  : `<button class="ghost sm" data-adminoff="${esc(a.user_id)}">해제</button>`}</td>
     </tr>`).join("") : '<tr><td colspan="6" class="empty">관리 계정이 없습니다</td></tr>';
 
-  const table = `<table class="tbl"><thead><tr>
-      <th>닉네임</th><th>들어온 길</th><th>계정 id</th><th>메모</th><th>등록</th><th></th>
-    </tr></thead><tbody>${rows}</tbody></table>`;
+  const table = `<div class="muted" style="font-size:12.5px;margin-bottom:6px">이 계정으로 관리 화면에 들어올 수 있습니다.
+      <b>마지막 한 명은 뺄 수 없습니다.</b> 전부 빠지면 아무도 못 들어옵니다.</div>
+    <div class="table-scroll"><table><thead><tr>
+      <th>닉네임</th><th class="c">들어온 길</th><th>계정 id</th><th>메모</th><th>등록</th><th></th>
+    </tr></thead><tbody>${rows}</tbody></table></div>`;
 
-  const add = `<div class="row">
-      <button class="primary" data-adminadd="1">관리 계정 등록</button>
+  const add = `<div class="toolbar" style="margin-top:8px">
+      <button class="sm" data-adminadd="1">관리 계정 등록</button>
       <span class="muted">회원 목록에서 계정 id를 복사해 넣습니다. 게임 앱 계정도 됩니다.</span>
     </div>`;
 
@@ -4375,63 +4525,9 @@ function adminsTab() {
  * 여기서는 **빼기만** 한다. 관리 계정도 같은 이유로 해제만 여기 있었다(137).
  */
 function specialAccountsTab() {
-  const link = (id, name) => id
-    ? `<button class="plink" data-member="${esc(id)}">${esc(name || String(id).slice(0, 8))}</button>`
-    : '<span class="muted">탈퇴</span>';
-
-  // 1. 시험 계정
-  const testBody = TEST_ACCOUNTS === null
-    ? loadFail("시험 계정 목록을 불러오지 못했습니다.", "", "107_admin_records.sql")
-    : `<div class="muted" style="font-size:12.5px;margin-bottom:6px">오늘 점수, 기록전, 숫자 퍼즐, 두 마리 랭킹과 이벤트 순위에서 <b>빠집니다.</b>
-         푸시를 순위 조건으로 보낼 때도 빠지고, 차트에서는 「시험 계정도 세기」를 켜야 셉니다.</div>
-       ${TEST_ACCOUNTS.length ? `<table class="tbl"><thead><tr>
-         <th>닉네임</th><th>까닭</th><th>지정한 때</th><th></th></tr></thead>
-         <tbody>${TEST_ACCOUNTS.map((t) => `<tr>
-           <td>${link(t.profile_id, t.username)}</td>
-           <td class="long">${esc(t.reason || "")}</td>
-           <td class="nowrap">${esc(fmtDateTime(t.created_at))}</td>
-           <td><button class="ghost sm" data-testoff="${esc(t.profile_id)}" data-name="${esc(t.username || "")}">빼기</button></td>
-         </tr>`).join("")}</tbody></table>` : '<div class="empty">시험 계정이 없습니다</div>'}`;
-
-  // 2. 시험 광고
-  const adBody = TEST_AD_ACCOUNTS === null
-    ? loadFail("시험 광고 명단을 불러오지 못했습니다.", "", "144_admin_test_ad_profiles.sql")
-    : `<div class="muted" style="font-size:12.5px;margin-bottom:6px">구글 <b>테스트 광고</b>가 나옵니다. 그 계정에서는 광고를 눌러도 안전합니다.
-         <b>랭킹에는 아무 영향이 없습니다.</b> 앱에는 1분 안에 닿습니다.</div>
-       ${TEST_AD_ACCOUNTS.length ? `<table class="tbl"><thead><tr>
-         <th>닉네임</th><th></th></tr></thead>
-         <tbody>${TEST_AD_ACCOUNTS.map((t) => `<tr>
-           <td>${link(t.profile_id, t.username)}</td>
-           <td><button class="ghost sm" data-testadoff="${esc(t.profile_id)}" data-name="${esc(t.username || "")}">빼기</button></td>
-         </tr>`).join("")}</tbody></table>` : '<div class="empty">시험 광고 계정이 없습니다</div>'}`;
-
-  // 3. 관리 계정. 마지막 한 명은 빼지 못한다 — 전부 빠지면 이 화면 자체가 막힌다.
-  const last = ADMINS.length <= 1;
-  const adminBody = ADMINS_ERR
-    ? loadFail("관리 계정을 불러오지 못했습니다.", ADMINS_ERR, "137_admin_accounts.sql")
-    : `<div class="muted" style="font-size:12.5px;margin-bottom:6px">이 계정으로 관리 화면에 들어올 수 있습니다.
-         <b>마지막 한 명은 뺄 수 없습니다.</b> 전부 빠지면 아무도 못 들어옵니다.</div>
-       ${ADMINS.length ? `<table class="tbl"><thead><tr>
-         <th>닉네임</th><th>들어온 길</th><th>메모</th><th>등록</th><th></th></tr></thead>
-         <tbody>${ADMINS.map((a) => `<tr>
-           <td>${esc(a.username || "—")}</td>
-           <td class="c">${a.is_anonymous ? "게임 앱" : "이메일"}</td>
-           <td class="long">${esc(a.note || "")}</td>
-           <td class="nowrap">${fmtDate(a.created_at)}</td>
-           <td>${last ? '<span class="muted">마지막 한 명</span>'
-                      : `<button class="ghost sm" data-adminoff="${esc(a.user_id)}">빼기</button>`}</td>
-         </tr>`).join("")}</tbody></table>` : '<div class="empty">관리 계정이 없습니다</div>'}`;
-
-  const howTo = `<div class="muted" style="font-size:12.5px">세 명단 모두 <b>등록은 회원 목록의 줄 메뉴</b>에서 합니다.
-    누구인지 보고 골라야 해서입니다. 여기서는 빼기만 합니다.</div>`;
-
-  return sec("special.test", "시험 계정", testBody,
-             { open: true, note: TEST_ACCOUNTS === null ? "" : `${fmt(TEST_ACCOUNTS.length)}명` })
-       + sec("special.testad", "시험 광고", adBody,
-             { open: true, note: TEST_AD_ACCOUNTS === null ? "" : `${fmt(TEST_AD_ACCOUNTS.length)}명` })
-       + sec("special.admins", "관리 계정", adminBody,
-             { open: true, note: ADMINS_ERR ? "" : `${fmt(ADMINS.length)}명` })
-       + sec("special.how", "등록하는 법", howTo, { open: true });
+  return testAccountsSection() + testAdAccountsSection() + scoreBlocksSection()
+    + `<div class="muted" style="font-size:12.5px;margin-top:10px">세 명단 모두 누구인지 보고 골라야 해서 <b>등록은 회원 목록의 「관리」 메뉴</b>에서 합니다. 여기서는 풀기만 합니다.<br>
+      관리자 화면에 들어올 수 있는 계정은 <span class="go-link"${goAttr({ tab: "admins" })}><b>설정 → 관리 계정</b></span>에 있습니다.</div>`;
 }
 
 // 서버가 막으면 rpc가 예외를 던지고 act가 알아듣는 말로 알린다(「마지막 관리 계정은 해제할 수
@@ -4478,7 +4574,7 @@ function passTab() {
       <td class="nowrap"><b>${esc2(t.id)}</b></td>
       <td>${esc2(nameOf(t.names))}</td>
       <td style="white-space:nowrap">${swatches(t.colors)}</td>
-      <td class="num">${bad ? `<b style="color:#c0392b">${n}</b>` : n}</td>
+      <td class="num">${bad ? `<b style="color:var(--danger)">${n}</b>` : n}</td>
       <td class="num">v${esc2(t.version)}</td>
       <td class="c">${t.retired ? "감춤" : "쓰는 중"}</td>
       <td><button class="ghost sm" data-themeedit="${esc2(t.id)}">고치기</button></td>
@@ -4509,18 +4605,18 @@ function passTab() {
 
   const months = `<div class="table-scroll"><table style="min-width:720px">
     <thead><tr><th>달</th><th>한정 강아지</th><th>판 테마</th><th class="c">파는 중</th>
-      <th class="num">산 사람</th><th class="num">And / iOS</th><th>관리</th></tr></thead>
+      <th class="num">산 사람</th><th class="num">AOS / iOS</th><th>관리</th></tr></thead>
     <tbody>${monthRows || `<tr><td colspan="7" class="muted">아직 만든 달 패스가 없습니다</td></tr>`}</tbody>
     </table></div>
     <div style="margin-top:10px"><button class="ghost sm" data-passedit="">새 달 만들기</button></div>`;
 
   const note = `<div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">
-    앱은 <b>파는 중</b>인 이번 달 패스만 봅니다. 값과 켜기는 「업데이트·게임 설정」의 월간 패스 칸에 있습니다.
-    <b>그달이 시작된 뒤에는 한정 강아지와 테마를 바꿀 수 없습니다</b> — 이미 받은 사람과 다른 것을 주게 됩니다.</div>`;
+    앱은 <b>파는 중</b>인 이번 달 패스만 봅니다. 값과 켜기는 서버 설정 monthly_pass에 있고, 이 관리자 화면에는 고치는 칸이 없습니다.
+    <b>그달이 시작된 뒤에는 한정 강아지와 테마를 바꿀 수 없습니다.</b> 이미 받은 사람과 다른 것을 주게 됩니다.</div>`;
 
   return note
-    + sec("pass.themes", "판 테마", themes, { open: true, note: `${fmt(PASS_THEMES.length)}개` })
-    + sec("pass.months", "달 패스", months, { open: true, note: `${fmt(PASS_MONTHS.length)}달` });
+    + sec("pass.months", "달마다 파는 패스", months, { open: true, note: `${fmt(PASS_MONTHS.length)}달` })
+    + sec("pass.themes", "판 색 테마", themes, { open: true, note: `${fmt(PASS_THEMES.length)}개` });
 }
 
 /** 월간 패스 관리(1.8.1). 테마 목록, 달 패스, 산 사람 통계. */
@@ -4545,12 +4641,7 @@ async function loadPassAdmin() {
 async function loadServer() {
   try {
     SRV = (await rpc("admin_server_status").catch(() => []))[0] || null;
-    WINNERS = await rpc("admin_daily_winners", { p_days: WINNER_DAYS }).catch(() => []) || [];
-    // 107: 오늘 점수 · 기록전 · 숫자 · 이벤트 지급을 한 표로. 없는 서버면 null이고 옛 표를 그린다.
-    GRANTS = await rpc("admin_rank_grants", { p_days: WINNER_DAYS }).catch(() => null);
     TRANSFERS = await rpc("admin_transfers", { p_limit: 50 }).catch(() => []) || [];
-    COIN_AUDIT = await rpc("admin_coin_audit", { p_min_gap: 2000, p_limit: 100 })
-                   .catch(() => []) || [];
     return null;
   } catch (e) { return e; }
 }
@@ -4572,39 +4663,8 @@ function serverTab(err) {
       ? `<div class="notice" style="border-color:var(--danger);color:var(--danger)">
            <b>아직 서버에 적용 안 된 파일이 있습니다.</b> 개발 담당에게 알려 주세요: ${(SRV.missing || []).map(esc).join(", ")}
          </div>`
-      : `<div class="notice">빠진 파일이 없습니다. 서버가 최신입니다.</div>`}`
+      : `<div class="muted">빠진 파일이 없습니다. 서버가 최신입니다.</div>`}`
     : `<div class="empty">서버가 이 정보를 아직 주지 않습니다. 개발 담당에게 전할 단서: 052</div>`;
-
-  const audit = COIN_AUDIT.length ? `<div class="table-scroll"><table style="min-width:720px" data-z="cols">
-      <thead><tr><th>닉네임</th><th class="num">앱이 알린 잔액</th><th class="num">기록으로 계산한 잔액</th>
-        <th class="num">차이</th><th class="num">번 코인</th><th class="num">쓴 코인</th>
-        <th class="num">받은 보상</th><th>가입한 날</th></tr></thead>
-      <tbody>${moreRows("srv.audit", COIN_AUDIT.map((r) => `<tr>
-        <td>${esc(r.username || "—")}</td>
-        <td class="num">${fmt(r.actual)}</td>
-        <td class="num">${fmt(r.expected)}</td>
-        <td class="num" style="color:var(--danger);font-weight:800">+${fmt(r.gap)}</td>
-        <td class="num">${fmt(r.earned)}</td>
-        <td class="num">${fmt(r.spent)}</td>
-        <td class="num">${fmt(r.granted)}</td>
-        <td class="muted">${fmtDate(r.created_at)}</td>
-      </tr>`))}</tbody></table></div>${moreBar("srv.audit", COIN_AUDIT.length)}`
-    : `<div class="empty">잔액 차이가 큰 계정이 없습니다</div>`;
-
-  // 065: 10등까지, 코인·아이템·수령 여부. 107 admin_rank_grants가 없는 서버에서만 쓰는 옛 표다.
-  // 18절부터 랭킹 보상은 우편함으로 받고 기한은 정산된 날부터 7일이다.
-  const winners = WINNERS.length ? `<div class="table-scroll"><table style="min-width:560px">
-      <thead><tr><th>날짜</th><th class="c fit">등수</th><th>닉네임</th><th class="num">코인</th><th>아이템</th><th class="c fit">받았나</th></tr></thead>
-      <tbody>${WINNERS.map((w) => `<tr>
-        <td class="muted">${fmtDate(w.award_date)}</td>
-        <td class="c fit">${w.rank}등</td>
-        <td>${esc(w.username || "— (탈퇴)")}</td>
-        <td class="num">${(w.coins ?? "").toLocaleString ? (w.coins).toLocaleString() : w.coins ?? ""}</td>
-        <td class="muted">${(w.hints || w.autos) ? `힌트 ${w.hints} · 자동 ${w.autos}` : "—"}</td>
-        <td class="c fit">${w.claimed ? '<span class="muted">받아 감</span>'
-                        : '<span class="pill heart" title="아직 안 받았거나, 받을 기한이 지나 사라졌습니다">안 받음</span>'}</td>
-      </tr>`).join("")}</tbody></table></div>`
-    : `<div class="empty">아직 없습니다</div>`;
 
   // 만료 칸은 서버가 적은 expires_at 그대로다. 보관 기간 숫자를 여기 적지 않는다(116부터 7일, 그 전 48시간).
   const transfers = TRANSFERS.length ? `<div class="muted" style="font-size:12.5px;margin-bottom:6px">만료 칸이 그 코드를 쓸 수 있는 마지막 시각입니다. 기한이 지난 코드와 쓴 지 하루가 지난 코드는 자동으로 지웁니다.</div>
@@ -4627,36 +4687,15 @@ function serverTab(err) {
     <div class="muted" style="margin-bottom:6px">서버 구조를 바꾸는 파일이 몇 개 적용됐는지 봅니다. 빠진 파일이 있으면 개발 담당에게 알려 주세요.</div>
     ${mig}`, { open: true, note: SRV ? `${fmt(SRV.applied)} / ${fmt(SRV.total)}` : "" })}
 
-    ${sec("server.coinAudit", "코인 잔액 맞춰 보기", `
-    <div class="muted" style="margin-bottom:6px">
-      운영 → <b>이상 징후</b>에 같은 표가 다른 항목과 함께 있습니다.</div>
-    <div class="notice">
-      앱이 알려 온 잔액과, <b>앱이 보낸 코인 기록으로 계산한 잔액</b>을 나란히 봅니다. 차이가 크게 플러스면
-      기록 없이 코인이 생긴 것입니다. <b>막지는 않고 보여 주기만 합니다.</b> 인터넷 없이 쓰고 늦게
-      올라오거나 기기를 옮긴 직후에도 차이가 날 수 있어서 판단은 사람이 합니다.
-      ${server114()
-        ? "30일 지나 지운 코인 기록은 회원별 누계로 남겨 같이 셉니다(서버 114)."
-        : "코인 기록은 30일만 남기므로 <b>가입한 지 오래된 계정일수록 차이가 크게 나옵니다.</b>"}
-    </div>
-    ${audit}`, { note: `${fmt(COIN_AUDIT.length)}건` })}
+    ${sec("server.transfers", "기기 옮기기 코드 · 최근 50건", transfers, { open: true, note: `${fmt(TRANSFERS.length)}건` })}
 
-    ${sec("server.grants", "최근에 나간 랭킹 보상", `
-    <div class="muted" style="font-size:12.5px;margin-bottom:6px">랭킹 보상 설정은 랭킹 메뉴로 옮겼습니다. 오늘 점수, 오늘의 퍼즐 기록, 숫자 퍼즐, 두 마리 탭 아래에 각각 있습니다.</div>
-    <div class="toolbar">
-      <select id="winnerDays">
-        ${[7, 14, 30, 90].map((d) =>
-          `<option value="${d}" ${d === WINNER_DAYS ? "selected" : ""}>최근 ${d}일</option>`).join("")}
-      </select>
-    </div>
-    ${GRANTS ? grantKindSummary() + grantsTable() : winners}`)}
-
-    ${sec("server.transfers", "기기 옮기기 코드 · 최근 50건", transfers, { note: `${fmt(TRANSFERS.length)}건` })}
-
-    ${sec("server.cleanup", "정리", `
+    ${sec("server.cleanup", "빈 계정 정리", `
     <div class="toolbar">
       <span class="muted">회원 정보가 만들어지지 않은 채 24시간 넘게 남은 빈 계정을 지웁니다. 남겨 두면 한 달 이용자 수가 부풀려집니다</span>
       <button class="danger sm" id="cleanupOrphans">빈 계정 정리</button>
-    </div>`)}`;
+    </div>`)}
+    <div class="muted" style="font-size:12.5px;margin-top:10px">코인 잔액 맞춰 보기는 <span class="go-link"${goAttr({ tab: "anomaly", sec: "anomaly.audit" })}><b>이상 징후</b></span>에,
+      최근에 나간 랭킹 보상은 <span class="go-link"${goAttr({ tab: "rewards", sec: "rewards.grants" })}><b>회원 → 보상</b></span>에 있습니다.</div>`;
 }
 
 /** 지금 봐야 할 것들. 054의 admin_alerts가 개수만 세어 준다. */
@@ -4776,21 +4815,22 @@ document.addEventListener("click", (e) => {
 const HOVER_NAV = () => window.matchMedia("(hover: hover)").matches;
 
 function navBar() {
+  const fresh = NAV_TODAY.storeNew > 0;
+  const dot = fresh ? `<span class="nav-dot" title="본 뒤로 새 판매 ${fmt(NAV_TODAY.storeNew)}건"></span>` : "";
   return `<nav class="nav">${NAV.map((g) => {
+    const today = g.today ? navTodayText(g.today) : "";
+    const name = `${g.label}${today ? ` <span class="nav-amt">${esc(today)}</span>` : ""}${g.dot ? dot : ""}`;
     if (!g.items) {
-      const today = g.today ? navTodayText(g.today) : "";
-      const fresh = g.dot === "store" && NAV_TODAY.storeNew > 0;
-      return `<div class="item"><button class="top ${TAB === g.id ? "on" : ""}"
-                data-tab="${g.id}"${fresh ? ` title="본 뒤로 새 판매 ${fmt(NAV_TODAY.storeNew)}건"` : ""}>${g.label}${today ? ` <span class="nav-amt">${esc(today)}</span>` : ""}${fresh ? `<span class="nav-dot"></span>` : ""}</button></div>`;
+      return `<div class="item"><button class="top ${TAB === g.id ? "on" : ""}" data-tab="${g.id}">${name}</button></div>`;
     }
     const active = g.items.some(([id]) => id === TAB);
     // 묶음 이름을 누르면 그 묶음의 첫 화면으로 간다(사용자 지시, 2026-10-15). 이미 그 묶음 안이면 그 자리에 둔다.
     // 마우스를 올리면 펼쳐지는 하위 목록은 예전 그대로다. 마우스가 없는 화면(휴대폰)은 예전처럼 눌러서 펼친다.
     // 그래야 하위 메뉴를 고를 길이 남는다. 가를 때는 아래 배선의 HOVER_NAV를 본다.
     return `<div class="item">
-      <button class="top ${active ? "on" : ""}" data-grouptab="${active ? TAB : g.items[0][0]}">${g.label}<span class="caret">▾</span></button>
+      <button class="top ${active ? "on" : ""}" data-grouptab="${active ? TAB : g.items[0][0]}">${name}<span class="caret">▾</span></button>
       <div class="menu">${g.items.map(([id, label]) =>
-        `<button class="${TAB === id ? "on" : ""}" data-tab="${id}">${label}</button>`).join("")}</div>
+        `<button class="${TAB === id ? "on" : ""}" data-tab="${id}">${label}${id === g.dot ? dot : ""}</button>`).join("")}</div>
     </div>`;
   }).join("")}</nav>`;
 }
@@ -5002,14 +5042,13 @@ function versusSetupTab() {
       <span class="muted" style="font-size:12.5px">${note}</span>
     </div>`;
   return `
-    <h2>켜고 끄기</h2>
     ${sw("같이하기", VS_ON, "toggleVersus",
          "끄면 앱에서 같이하기 버튼이 사라집니다. 앱은 켤 때 이 값을 읽어서, 이미 켜져 있는 앱은 다시 켜야 바뀝니다.")}
     ${sw("장난", EV_ON, "toggleVsEvents",
          "대전 중에 끼어드는 선물·안개 같은 깜짝 효과입니다. 다음 판부터 바뀌고, 진행 중인 판은 그대로 끝납니다. 방장이 방마다 따로 끌 수도 있습니다.")}
     ${EV_ON ? "" : `<div class="notice">장난 전체가 꺼져 있어서 아래 하나하나의 설정은 지금 아무 효과가 없습니다.
         다시 켜면 아래 상태 그대로 돌아옵니다.</div>`}
-    ${versusEventsTable()}`;
+    ${sec("vsset.events", "장난 하나하나", versusEventsTable(), { open: true, note: `${fmt(VS_EVENTS.length)}종` })}`;
 }
 
 /** 이상 징후 탭의 나머지 셋. 잔액 대조는 서버 상태 탭, 신고·방치된 방은 같이하기 탭에서만 받아 와서
@@ -5038,8 +5077,8 @@ function anomalyTab() {
   const th = Number(CONFIG?.anomaly_threshold ?? 3000) || 3000;
   const openReports = REPORTS.filter((r) => !r.handled_at).length;
   const stale = Number(MATCH?.stale_rooms || 0);
-  const card = (label, n, tab) => `
-    <div class="card"><div class="label">${label}</div>
+  const card = (label, n, tab, id) => `
+    <div class="card${id ? " click" : ""}"${id ? goAttr({ sec: id }) : ""}><div class="label">${label}</div>
       <div class="value" style="${n > 0 ? "color:var(--danger)" : ""}">${fmt(n)}</div>
       ${n > 0 && tab ? `<button class="ghost sm" data-tab="${tab}">보러 가기</button>` : ""}</div>`;
 
@@ -5052,9 +5091,10 @@ function anomalyTab() {
       </tr>`).join("")}</tbody></table></div>`
     : `<div class="empty">오늘 ${fmt(th)}코인 넘게 번 계정이 없습니다</div>`;
 
-  const audit = COIN_AUDIT.length ? `<div class="table-scroll"><table style="min-width:640px" data-z="cols">
+  const audit = COIN_AUDIT.length ? `<div class="table-scroll"><table style="min-width:720px" data-z="cols">
       <thead><tr><th>닉네임</th><th class="num">앱이 알린 잔액</th><th class="num">기록으로 계산한 잔액</th>
-        <th class="num">차이</th><th class="num">번 코인</th><th class="num">쓴 코인</th></tr></thead>
+        <th class="num">차이</th><th class="num">번 코인</th><th class="num">쓴 코인</th>
+        <th class="num">받은 보상</th><th>가입한 날</th></tr></thead>
       <tbody>${moreRows("anom.audit", COIN_AUDIT.map((r) => `<tr>
         <td>${esc(r.username || "—")}</td>
         <td class="num">${fmt(r.actual)}</td>
@@ -5062,23 +5102,31 @@ function anomalyTab() {
         <td class="num" style="color:var(--danger);font-weight:800">+${fmt(r.gap)}</td>
         <td class="num">${fmt(r.earned)}</td>
         <td class="num">${fmt(r.spent)}</td>
+        <td class="num">${fmt(r.granted)}</td>
+        <td class="muted">${fmtDate(r.created_at)}</td>
       </tr>`))}</tbody></table></div>${moreBar("anom.audit", COIN_AUDIT.length)}`
     : `<div class="empty">잔액이 어긋난 계정이 없습니다</div>`;
 
   return `
     <div class="cards">
-      ${card("코인을 갑자기 많이 번 계정", ANOMALIES.length, null)}
-      ${card("잔액이 안 맞는 계정", COIN_AUDIT.length, null)}
+      ${card("코인을 갑자기 많이 번 계정", ANOMALIES.length, null, "anomaly.coins")}
+      ${card("잔액이 안 맞는 계정", COIN_AUDIT.length, null, "anomaly.audit")}
       ${card("처리 안 한 신고", openReports, "versus")}
       ${card("버려진 대전 방", stale, "versus")}
     </div>
     ${sec("anomaly.coins", `오늘 코인을 ${fmt(th)}개 이상 번 계정`, `
-    <div class="muted" style="margin-bottom:6px">기준 숫자는 운영 → 업데이트·게임 설정의 「기타」 칸 「코인 급증 기준」에서 바꿉니다.</div>
+    <div class="muted" style="margin-bottom:6px">기준 숫자는 설정 → 업데이트·게임 설정의 「기타」 탭 「코인 급증 기준」에서 바꿉니다.</div>
     ${anomalies}`, { open: true, note: `${fmt(ANOMALIES.length)}건` })}
-    ${sec("anomaly.audit", "잔액이 안 맞는 계정 · 막지 않고 보여 주기만", `
+    ${sec("anomaly.audit", "잔액이 안 맞는 계정", `
     <div class="muted" style="margin-bottom:6px">
-      앱이 알린 잔액이 기록으로 계산한 잔액보다 2,000 넘게 많은 계정입니다. 휴대폰 시계를 돌렸거나 결제를 취소한 경우가 섞였을 수 있습니다.</div>
-    ${audit}`, { note: `${fmt(COIN_AUDIT.length)}건` })}
+      앱이 알린 잔액이 기록으로 계산한 잔액보다 2,000 넘게 많은 계정입니다. 막지는 않고 보여 주기만 합니다.</div>
+    ${audit}
+    ${help("anomaly.audit", `앱이 알려 온 잔액과, <b>앱이 보낸 코인 기록으로 계산한 잔액</b>을 나란히 봅니다. 차이가 크게 플러스면
+      기록 없이 코인이 생긴 것입니다. 인터넷 없이 쓰고 늦게 올라오거나, 기기를 옮긴 직후이거나, 휴대폰 시계를 돌렸거나,
+      결제를 취소한 경우에도 차이가 날 수 있어서 판단은 사람이 합니다.
+      ${server114()
+        ? "30일 지나 지운 코인 기록은 회원별 누계로 남겨 같이 셉니다(서버 114)."
+        : "코인 기록은 30일만 남기므로 <b>가입한 지 오래된 계정일수록 차이가 크게 나옵니다.</b>"}`, "이 표 읽는 법")}`, { open: COIN_AUDIT.length > 0, note: `${fmt(COIN_AUDIT.length)}건` })}
     ${scoreBlockStatsSection()}`;
 }
 
@@ -5137,10 +5185,9 @@ function appIcon(name, px = 22, alt = "") {
 
 function versusEventsTable() {
   // 114 비었으면 숨기지 않고 알린다. 출시 전 초기화가 이 표를 비워 대전에서 장난이 하나도 나지 않았는데 화면에는 아무 표시가 없었다.
-  if (VS_EVENTS_ERR) return `<h2>장난</h2><div class="notice">장난 목록을 불러오지 못했습니다. ${esc(VS_EVENTS_ERR.message || "")}</div>`;
+  if (VS_EVENTS_ERR) return `<div class="notice">장난 목록을 불러오지 못했습니다. ${esc(VS_EVENTS_ERR.message || "")}</div>`;
   if (!VS_EVENTS.length) {
-    return `<h2>장난</h2>
-    <div class="notice" style="border-color:var(--danger);color:var(--danger)">
+    return `<div class="notice" style="border-color:var(--danger);color:var(--danger)">
       장난 정의가 없습니다. 대전에서 장난이 나지 않습니다.
       <br>서버 114가 기본 14종을 다시 넣습니다. 114 전 서버라면 061의 14줄을 다시 넣어야 합니다.</div>`;
   }
@@ -5169,8 +5216,7 @@ function versusEventsTable() {
          <br>부족하면 그 판은 장난이 다섯 개가 안 됩니다.</div>`
     : "";
 
-  return `<h2>장난</h2>
-  <div class="muted" style="font-size:12.5px;margin-bottom:8px">
+  return `<div class="muted" style="font-size:12.5px;margin-bottom:8px">
     판마다 <b>이로움 2개, 해로움 2개, 중립 1개</b>를 뽑습니다. 하나를 끄면 다음 판부터 뽑지 않습니다.
   </div>${warn}
   <div class="table-scroll"><table>
@@ -5212,7 +5258,6 @@ function versusTab(err) {
   }
   const totalMatches = VS_DAILY.reduce((a, r) => a + Number(r.matches || 0), 0);
   const matchPanel = MATCH ? `
-    <h2>모르는 사람과 붙기 현황</h2>
     <div class="cards">
       <div class="card"><div class="label" title="누가 대전을 찾으면 알려 달라고 신청해 둔 사람">상대 오면 알림 신청한 사람</div><div class="value">${fmt(MATCH.waiting_people)}</div></div>
       <div class="card"><div class="label">누구나 들어올 수 있는 방</div><div class="value">${fmt(MATCH.public_rooms)}</div></div>
@@ -5222,14 +5267,15 @@ function versusTab(err) {
         <div class="value" style="${Number(MATCH.empty_rooms) > 0 ? "color:var(--danger)" : ""}">${fmt(MATCH.empty_rooms)}</div></div>
       <div class="card"><div class="label">처리 안 한 신고</div>
         <div class="value" style="${Number(MATCH.open_reports) > 0 ? "color:var(--danger)" : ""}">${fmt(MATCH.open_reports)}</div></div>
-    </div>
-    <div class="toolbar">
+    </div>` : "";
+  const purge = MATCH ? `
+    <div class="toolbar" style="margin-top:8px">
       <button class="danger sm" id="purgeRooms">버려진 방 정리</button>
       <span class="muted">사람이 없는 방은 지우고, 30분 넘게 아무 움직임이 없는 방은 닫습니다</span>
     </div>` : "";
 
+  const openReports = REPORTS.filter((r) => !r.handled_at).length;
   const reportsTable = REPORTS.length ? `
-    <h2>신고 · 처리 안 한 것 ${REPORTS.filter((r) => !r.handled_at).length}건</h2>
     <div class="table-scroll"><table style="min-width:640px">
       <thead><tr><th>날짜</th><th>신고당한 사람</th><th>신고한 사람</th><th>방</th><th class="c fit">상태</th><th>관리</th></tr></thead>
       <tbody>${REPORTS.map((r) => `<tr>
@@ -5244,12 +5290,11 @@ function versusTab(err) {
             <button class="danger sm" data-report-rename="${r.id}" title="신고당한 사람의 닉네임을 임의 이름으로 바꿉니다">닉네임 강제 변경</button>`}
         </div></td>
       </tr>`).join("")}</tbody>
-    </table></div>` : "";
+    </table></div>` : `<div class="empty">들어온 신고가 없습니다</div>`;
 
   const roomsTable = VS_ROOMS.length ? `
-    <h2>지금 열려 있는 방 · ${VS_ROOMS.length}개</h2>
     <div class="table-scroll"><table style="min-width:860px">
-      <thead><tr><th>방 코드</th><th class="c fit">상태</th><th>대결 종류</th><th class="num">판 크기</th><th>승부</th><th>제한 시간</th><th class="num">지금 판 / 최대 판</th><th class="num">인원</th>
+      <thead><tr><th>방 코드</th><th class="c fit">상태</th><th>대전 방식</th><th class="num">판 크기</th><th>승부</th><th>제한 시간</th><th class="num">지금 판 / 최대 판</th><th class="num">인원</th>
                  <th class="c fit">장난</th><th>참가자</th><th>만든 날</th><th>관리</th></tr></thead>
       <tbody>${VS_ROOMS.map((r) => `<tr>
         <td><b>${esc(r.code)}</b></td>
@@ -5271,29 +5316,25 @@ function versusTab(err) {
         <td class="muted">${fmtDate(r.created_at)}</td>
         <td><button class="danger sm" data-close-room="${esc(r.code)}">방 닫기</button></td>
       </tr>`).join("")}</tbody>
-    </table></div>` : `<h2>지금 열려 있는 방</h2><div class="empty">없습니다</div>`;
+    </table></div>` : `<div class="empty">열린 방이 없습니다</div>`;
   return `
     ${VS_ON ? "" : `<div class="notice" style="border-color:var(--danger);color:var(--danger)">
-        같이하기가 <b>꺼져 있습니다.</b> 같이하기 → 설정에서 켤 수 있습니다.</div>`}
+        같이하기가 <b>꺼져 있습니다.</b> <span class="go-link"${goAttr({ tab: "versusset" })}><b>설정 → 같이하기 설정</b></span>에서 켤 수 있습니다.</div>`}
     ${matchPanel}
-    ${roomsTable}
-    ${reportsTable}
+    ${sec("vs.reports", "신고", reportsTable, { open: openReports > 0, note: `처리 안 한 것 ${fmt(openReports)}건` })}
+    ${sec("vs.rooms", "지금 열려 있는 방", roomsTable + purge, { open: true, note: `${fmt(VS_ROOMS.length)}개` })}
+    ${sec("vs.daily", "일자별 판 수 · 참여한 사람 · 비긴 판 · 최근 30일", `
     <div class="cards">
       <div class="card" data-z><div class="label">30일 동안 한 판 수</div><div class="value">${fmt(totalMatches)}</div></div>
       <div class="card" data-z><div class="label">대전에 참여한 회원</div><div class="value">${fmt(VS_PLAYERS.length)}</div></div>
     </div>
-    <h2>날마다 판 수 · 참여한 사람 · 비긴 판</h2>
-    ${versusDailyChart()}
-    <h2>날마다 방 수 · 대결 종류마다 · 30일</h2>
-    ${versusRoomDailySection()}
-    <h2>대전 방식마다 · 30일</h2>
-    ${versusModesSection()}
-    <h2>판 크기마다</h2>
-    ${VS_BOARDS.length
+    ${versusDailyChart()}`, { open: true })}
+    ${sec("vs.roomDaily", "일자별 방 수 · 대전 방식별 · 최근 30일", versusRoomDailySection())}
+    ${sec("vs.modes", "대전 방식별 · 최근 30일", versusModesSection())}
+    ${sec("vs.boards", "판 크기별", VS_BOARDS.length
       ? barChart(sumBy(VS_BOARDS, (r) => `${r.board_n}×${r.board_n}`, (r) => Number(r.matches)))
-      : `<div class="empty">아직 없습니다</div>`}
-    <h2>회원마다 전적</h2>
-    ${versusPlayersTable()}`;
+      : `<div class="empty">아직 없습니다</div>`)}
+    ${sec("vs.players", "회원별 전적", versusPlayersTable(), { note: `${fmt(VS_PLAYERS.length)}명` })}`;
 }
 
 /** 같은 이름끼리 더해서 barChart가 먹는 모양으로 만든다.
@@ -5327,22 +5368,22 @@ function versusDailyChart() {
     VS_DAILY.filter((r) => r.day === d)
             .reduce((sum, r) => sum + Number(r[field] || 0), 0));
   return lineChart(days, [
-    { name: "판 수", color: "#17b3a8", values: pick("matches") },
-    { name: "참여한 사람", color: "#7aa2f7", values: pick("players") },
-    { name: "비긴 판", color: "#e0af68", values: pick("draws") },
+    { name: "판 수", color: HUE.teal, values: pick("matches") },
+    { name: "참여한 사람", color: HUE.blue, values: pick("players") },
+    { name: "비긴 판", color: HUE.gold, values: pick("draws") },
   ]);
 }
 
 /** 대전 날마다 방 수(126 admin_versus_room_daily). 한 판이라도 한 방만 센다. */
 function versusRoomDailySection() {
-  if (VS_ROOM_DAILY_ERR) return loadFail("날마다 방 수를 불러오지 못했습니다.", VS_ROOM_DAILY_ERR, "sql/migrations/126_admin_stats.sql");
+  if (VS_ROOM_DAILY_ERR) return loadFail("일자별 방 수를 불러오지 못했습니다.", VS_ROOM_DAILY_ERR, "sql/migrations/126_admin_stats.sql");
   const rows = VS_ROOM_DAILY || [];
   const note = `<div class="muted" style="font-size:12px;margin-top:6px">방은 닫히면 지워져서 판 기록에 남은 방 번호로 셉니다. 자정을 넘긴 방은 두 날에 한 번씩 셀 수 있습니다.
-    제한 시간, 승부, 장난 켬 여부는 방에만 적혀 있어 닫힌 방은 셀 수 없습니다. 지금 열린 방의 값은 위 「지금 열려 있는 방」 표에 있습니다.</div>`;
+    제한 시간, 승부, 장난 켬 여부는 방에만 적혀 있어 닫힌 방은 셀 수 없습니다. 지금 열린 방의 값은 위 「지금 열려 있는 방」 칸에 있습니다.</div>`;
   if (!rows.length) return `<div class="empty">최근 30일 동안 한 판이라도 한 방이 없습니다</div>${note}`;
   const days = Array.from({ length: 30 }, (_, i) => kstDate(i - 29));
   const modes = [...new Set(rows.map((r) => r.mode || ""))].sort();
-  const colors = ["#7aa2f7", "#d9a441", "#b07cc6", "#d95757", "#8a96a3"];
+  const colors = [HUE.blue, HUE.gold, HUE.plum, HUE.red, HUE.gray];
   const val = (d, m, f) => rows.filter((r) => String(r.day) === d && (m == null || (r.mode || "") === m))
     .reduce((a, r) => a + (Number(r[f]) || 0), 0);
   const per = modes.map((m) => {
@@ -5351,11 +5392,11 @@ function versusRoomDailySection() {
     return { mode: m, rooms: s("rooms"), matches: s("matches"), multi: s("multi_round_rooms") };
   });
   return `${lineChart(days, [
-      { name: "전체 방", color: "#17b3a8", values: days.map((d) => val(d, null, "rooms")) },
+      { name: "전체 방", color: HUE.teal, values: days.map((d) => val(d, null, "rooms")) },
       ...modes.map((m, i) => ({ name: modeLabel(m), color: colors[i % colors.length], values: days.map((d) => val(d, m, "rooms")) })),
     ])}
     <div class="table-scroll" style="margin-top:8px"><table data-z="rows">
-      <thead><tr><th>대결 종류</th><th class="num">방</th><th class="num">판</th><th class="num">방마다 판</th><th class="num">두 판 넘게 한 방</th></tr></thead>
+      <thead><tr><th>대전 방식</th><th class="num">방</th><th class="num">판</th><th class="num">방마다 판</th><th class="num">두 판 넘게 한 방</th></tr></thead>
       <tbody>${per.map((r) => `<tr><td>${esc(modeLabel(r.mode))}</td><td class="num">${fmt(r.rooms)}</td><td class="num">${fmt(r.matches)}</td>
         <td class="num">${r.rooms ? fmt(Math.round((r.matches / r.rooms) * 10) / 10) : "—"}</td><td class="num">${fmt(r.multi)}</td></tr>`).join("")}</tbody></table></div>
     ${note}`;
@@ -5396,15 +5437,15 @@ function scoreBlockStatsSection() {
       <div class="card"><div class="label">지금까지 건 막기</div><div class="value">${fmt(S.total)}</div></div>
       <div class="card"><div class="label">이 기간 순위에서 뺀 기록</div><div class="value">${fmt(heldSum)}</div></div>
     </div>
-    <h3 class="sub" style="margin:10px 0 6px">날마다 건 막기 · 푼 막기 · 그날 끝에 막혀 있던 회원</h3>
+    <h3 class="sub" style="margin:10px 0 6px">일자별 건 막기 · 푼 막기 · 그날 끝에 막혀 있던 회원</h3>
     ${lineChart(days, [
-      { name: "건 막기", color: "#d95757", values: (S.days || []).map((d) => Number(d.started) || 0) },
-      { name: "푼 막기", color: "#17b3a8", values: (S.days || []).map((d) => Number(d.ended) || 0) },
-      { name: "막혀 있던 회원", color: "#5b4fc4", values: (S.days || []).map((d) => Number(d.active) || 0) },
+      { name: "건 막기", color: HUE.red, values: (S.days || []).map((d) => Number(d.started) || 0) },
+      { name: "푼 막기", color: HUE.teal, values: (S.days || []).map((d) => Number(d.ended) || 0) },
+      { name: "막혀 있던 회원", color: HUE.purple, values: (S.days || []).map((d) => Number(d.active) || 0) },
     ])}
     <h3 class="sub" style="margin:10px 0 6px">막힌 동안 순위에서 뺀 기록 · 서버가 받은 날</h3>
     ${lineChart(days, SB_HELD.map(([k, l], i) => ({
-      name: l, color: ["#7aa2f7", "#17b3a8", "#b07cc6", "#d9a441", "#8a96a3"][i], values: (S.days || []).map((d) => held(d, k)),
+      name: l, color: [HUE.blue, HUE.teal, HUE.plum, HUE.gold, HUE.gray][i], values: (S.days || []).map((d) => held(d, k)),
     })))}
     <h3 class="sub" style="margin:10px 0 6px">막기마다 · 지금 막은 것과 최근 30일 안에 푼 것</h3>
     ${table}
@@ -5414,7 +5455,7 @@ function scoreBlockStatsSection() {
       막기를 걸고 푸는 것은 회원 목록에서 합니다.</div>`, { note: `${fmt(S.active_now)}명 막는 중` });
 }
 
-/** 서버 상태의 랭킹 보상 표 위에 두는 종류마다 합. 지금 받아 둔 GRANTS를 묶기만 한다. */
+/** 보상 화면의 랭킹 보상 표 위에 두는 종류마다 합. 지금 받아 둔 GRANTS를 묶기만 한다. */
 function grantKindSummary() {
   const rows = grantRollup(GRANTS, null);
   if (!rows.length) return "";
@@ -5781,14 +5822,14 @@ function rewardCells(b) {
     b.autos && `${appIcon("dog_01", 16, "자동배치")} ${fmt(b.autos)}`,
   ].filter(Boolean);
   return parts.length
-    ? `<span style="display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap">${parts.join("")}</span>`
+    ? `<span style="display:inline-flex;align-items:center;gap:10px;white-space:nowrap">${parts.map((p) => `<span>${p}</span>`).join("")}</span>`
     : '<span class="muted">—</span>';
 }
 
 function batchesTable(shown) {
   if (!shown.length) return "";
   const when = (v) => fmtDateTime(v);   // 114 시각 표시는 fmtDateTime 하나로. 한국시간이다
-  return `<h2>모든 회원에게 준 보상</h2>
+  return `<h3 class="sub">모든 회원에게 준 보상</h3>
   <div class="table-scroll"><table>
     <thead><tr><th>만든 때</th><th>보상</th><th>메모</th><th>받을 수 있는 기간</th>
       <th class="c fit">상태</th><th class="num">받아 간 사람 / 받을 사람</th><th>관리</th></tr></thead>
@@ -5832,7 +5873,7 @@ function rewardState(r, now) {
 
 function rewardsRows(shown) {
   if (!shown.length) return "";
-  return `<h2>한 사람에게 준 보상</h2><div class="table-scroll"><table>
+  return `<h3 class="sub">한 사람에게 준 보상</h3><div class="table-scroll"><table>
     <thead><tr><th>준 때</th><th>받는 사람</th><th class="num">코인</th>
       <th class="num">힌트</th><th class="num">자동배치</th>
       <th>메모</th><th class="c fit">상태</th><th>관리</th></tr></thead>
@@ -5856,17 +5897,39 @@ function rewardsRows(shown) {
  * 보상 탭 아래에 붙는 랭킹 보상(132). 랭킹 탭이 쓰는 표를 그대로 쓴다.
  * 접어 두는 것은 위의 「준 보상」이 이 탭의 본디 내용이기 때문이다.
  */
+/** 랭킹 보상 지급 기록. 107 admin_rank_grants 하나로 오늘 점수·기록전·숫자·이벤트를 다 받는다.
+ *  없는 서버면 GRANTS가 null이고 옛 표(admin_daily_winners)를 받는다. */
+async function loadGrants() {
+  GRANTS = await rpc("admin_rank_grants", { p_days: WINNER_DAYS }).catch(() => null);
+  WINNERS = GRANTS ? [] : await rpc("admin_daily_winners", { p_days: WINNER_DAYS }).catch(() => []) || [];
+}
+
 function rewardsGrantsSection() {
-  if (GRANTS == null) {
-    return sec("rewards.grants", "랭킹 보상",
-      `<div class="empty">랭킹 보상 기록을 불러오지 못했습니다. 107 admin_rank_grants가 없는 서버일 수 있습니다</div>`,
-      { note: "못 읽음" });
-  }
-  return sec("rewards.grants", `랭킹 보상 · 최근 ${WINNER_DAYS}일`,
-    `<div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">
-       순위에 들어 자동으로 나간 보상입니다. 관리자가 준 것이 아니라 서버가 정산해 보냅니다.
-       같은 표를 랭킹 탭에서도 봅니다.</div>` + grantKindSummary() + grantsTable(),
-    { note: `${fmt(GRANTS.length)}건` });
+  // 065: 10등까지, 코인·아이템·수령 여부. 107 admin_rank_grants가 없는 서버에서만 쓰는 옛 표다.
+  // 18절부터 랭킹 보상은 우편함으로 받고 기한은 정산된 날부터 7일이다.
+  const winners = WINNERS.length ? `<div class="table-scroll"><table style="min-width:560px">
+      <thead><tr><th>날짜</th><th class="c fit">등수</th><th>닉네임</th><th class="num">코인</th><th>아이템</th><th class="c fit">받았나</th></tr></thead>
+      <tbody>${WINNERS.map((w) => `<tr>
+        <td class="muted">${fmtDate(w.award_date)}</td>
+        <td class="c fit">${w.rank}등</td>
+        <td>${esc(w.username || "— (탈퇴)")}</td>
+        <td class="num">${(w.coins ?? "").toLocaleString ? (w.coins).toLocaleString() : w.coins ?? ""}</td>
+        <td class="muted">${(w.hints || w.autos) ? `힌트 ${w.hints} · 자동 ${w.autos}` : "—"}</td>
+        <td class="c fit">${w.claimed ? '<span class="muted">받아 감</span>'
+                        : '<span class="pill heart" title="아직 안 받았거나, 받을 기한이 지나 사라졌습니다">안 받음</span>'}</td>
+      </tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">아직 없습니다</div>`;
+
+  const pick = `<div class="toolbar"><select id="winnerDays">
+      ${[7, 14, 30, 90].map((d) =>
+        `<option value="${d}" ${d === WINNER_DAYS ? "selected" : ""}>최근 ${d}일</option>`).join("")}
+    </select></div>`;
+  return sec("rewards.grants", `랭킹 보상 · 최근 ${WINNER_DAYS}일`, pick
+    + (GRANTS ? grantKindSummary() + grantsTable()
+              : `<div class="muted" style="margin-bottom:6px">랭킹 보상 기록을 불러오지 못해 옛 표를 보여 줍니다. 107 admin_rank_grants가 없는 서버일 수 있습니다</div>${winners}`)
+    + help("rewards.grants", `순위에 들어 자동으로 나간 보상입니다. 관리자가 준 것이 아니라 서버가 정산해 보냅니다.
+       등수마다 얼마를 줄지는 게임 → 랭킹의 탭마다 아래에 있는 보상 칸에서 고칩니다.`),
+    { open: true, note: GRANTS ? `${fmt(GRANTS.length)}건` : "못 읽음" });
 }
 
 function rewardsTable() {
@@ -6074,12 +6137,8 @@ function liveEventsTab() {
     return gapRow + row(e);
   }).join("");
   return `
-    <div class="notice">이벤트 하나는 <b>시작부터 결과 공개 끝까지</b> 자리를 차지하고, 그동안 다른 이벤트를 열 수 없습니다.
-      시험 전용 이벤트는 시험 전용끼리만 겹치는지 봅니다.
-      이벤트가 끝나면 순위대로 보상이 <b>우편함</b>으로 가고, 보낸 날부터 ${RANK_CLAIM_DAYS}일 안에 받아야 합니다.
-      결과 공개 끝은 이벤트가 끝난 뒤에도 앱에서 순위 결과를 보여 주는 마지막 때입니다.</div>
     <div class="toolbar">
-      <button id="leNew">새 이벤트</button>
+      <button class="sm" id="leNew">새 이벤트</button>
       <span class="muted" style="font-size:12.5px">시각은 모두 한국시간입니다. 시작 전인 이벤트만 고칠 수 있고, 진행 중에는 결과 공개 끝을 늦추는 것만 됩니다.</span>
     </div>
     ${LIVE_EVENTS.length ? `<div class="table-scroll"><table>
@@ -6087,7 +6146,11 @@ function liveEventsTab() {
         <th class="num">참여 레벨 · 최소 빌드</th><th class="num">참여한 사람</th><th class="num">산책 횟수</th><th>보상</th><th>관리</th></tr></thead>
       <tbody>${rows}</tbody></table></div>`
     : '<div class="empty">아직 만든 이벤트가 없습니다</div>'}
-    ${LE_OPEN != null ? `<div id="leRankBox">${liveRankingBox()}</div>` : ""}`;
+    ${LE_OPEN != null ? `<div id="leRankBox">${liveRankingBox()}</div>` : ""}
+    ${help("liveevents", `이벤트 하나는 <b>시작부터 결과 공개 끝까지</b> 자리를 차지하고, 그동안 다른 이벤트를 열 수 없습니다.
+      시험 전용 이벤트는 시험 전용끼리만 겹치는지 봅니다.
+      이벤트가 끝나면 순위대로 보상이 <b>우편함</b>으로 가고, 보낸 날부터 ${RANK_CLAIM_DAYS}일 안에 받아야 합니다.
+      결과 공개 끝은 이벤트가 끝난 뒤에도 앱에서 순위 결과를 보여 주는 마지막 때입니다.`)}`;
 }
 
 /** 만들기·고치기 창. id가 없으면 새 이벤트. 진행 중이면 결과 공개 끝만, 끝났거나 취소됐으면 읽기만 한다. */
@@ -6234,7 +6297,7 @@ function openLiveEvent(id = null) {
       if (pend.length) {
         alert(`시작 시각이 바뀌었습니다. 이 이벤트를 가리키는 예약 발송 ${pend.length}건이 그대로 있습니다.\n\n` +
               pend.map((m) => `· ${fmtDateTime(m.scheduled_at)} ${m.title}`).join("\n") +
-              "\n\n푸시 메뉴에서 예약 시각을 고치거나 취소하세요.");
+              "\n\n공지·푸시 → 푸시에서 예약 시각을 고치거나 취소하세요.");
       }
       await refresh();
     } catch (e) { $("#leErr").textContent = e.message; }
@@ -6299,14 +6362,14 @@ function pushToEvent(id, start = false) {
 // 보고서의 막대는 모두 { key, label, n, filter }이다. 막대를 누르면 그 filter를 그대로 원본 표 함수에 넘겨
 // 그 갈래의 원본 줄만 본다. 서버가 막대 n과 표 total_count가 같다고 약속한다(107 머리말).
 
-const CHART_VIEWS = [["all", "전체"], ["daily", "오늘의 퍼즐 기록전"], ["number", "숫자 퍼즐"], ["two_dog", "두 마리"], ["event", "이벤트"]];
+const CHART_VIEWS = [["all", "한눈에"], ["daily", "오늘의 퍼즐 기록전"], ["number", "숫자 퍼즐"], ["two_dog", "두 마리"], ["event", "이벤트"]];
 /** 날짜별 쌓은 막대와 참여자 선의 색. 모르는 갈래는 PLAY_PALETTE에서 차례로 고른다. */
 const PLAY_COLORS = {
-  participants: "#5b4fc4",
-  cleared: "#17b3a8", ended_run: "#17b3a8",
-  failed: "#d95757", abandoned: "#d9a441", excluded: "#8a96a3", unfinished: "#7aa2f7",
+  participants: HUE.purple,
+  cleared: HUE.teal, ended_run: HUE.teal,
+  failed: HUE.red, abandoned: HUE.gold, excluded: HUE.gray, unfinished: HUE.blue,
 };
-const PLAY_PALETTE = ["#17b3a8", "#d95757", "#d9a441", "#8a96a3", "#7aa2f7", "#b07cc6"];
+const PLAY_PALETTE = [HUE.teal, HUE.red, HUE.gold, HUE.gray, HUE.blue, HUE.plum];
 
 /** 지금 보기의 바탕 조건. 서버 보고서의 range(rng)와 같은 꼴이다. 막대를 누르기 전 원본 표가 쓴다. */
 function playBaseFilter() {
@@ -6640,7 +6703,7 @@ function playTab() {
         `<option value="${e.id}" ${String(e.id) === String(PLAY_EVENT) ? "selected" : ""}>${esc(
           `#${e.id} ${e.name_ko} · ${LE_STATE[e.state]?.[0] ?? e.state}${e.test_only ? " · 시험" : ""}`)}</option>`).join("")
         : '<option value="">이벤트가 없습니다</option>'}</select>
-       <button class="ghost sm" data-tab="liveevents" title="일정, 지금 끝내기, 취소, 푸시는 이벤트 메뉴에 있습니다">이벤트 메뉴로</button>`
+       <button class="ghost sm" data-tab="liveevents" title="일정, 지금 끝내기, 취소, 푸시는 게임 → 이벤트에 있습니다">이벤트 화면으로</button>`
     : `<select id="playDays">${[...new Set([14, 30, 90, PLAY_MEMBER_DAYS])].map((d) => `<option value="${d}" ${d === PLAY_DAYS ? "selected" : ""}>최근 ${d}일</option>`).join("")}</select>`;
   const head = `<div class="toolbar">${tools}
       <label class="tgl" title="켜면 시험 계정의 판도 같이 셉니다"><input type="checkbox" id="playTest" ${PLAY_TEST ? "checked" : ""}>
@@ -6659,10 +6722,10 @@ function playTab() {
   if (CHART_VIEW === "daily") {
     body = `
       ${playCards(R.cards, { participants: "참여자" })}
-      <h3 class="sub">날마다 시작 · 성공 · 실패 · 끝내지 않음 · 제외</h3>
+      <h3 class="sub">일자별 시작 · 성공 · 실패 · 끝내지 않음 · 제외</h3>
       <div class="muted" style="font-size:12px;margin-bottom:6px">「끝내지 않음」은 풀다가 그만둔 판, 「제외」는 랭킹에서 빠진 판입니다.</div>
-      ${dayBars(R.daily || [])}${playDayTable(R.daily || [])}
-      <h3 class="sub">어디까지 갔나 · 실패하거나 끝내지 않은 판에서 놓은 강아지 수</h3>
+      ${dayBars(R.daily || [])}${fold("play.daytable", "일자별 표", playDayTable(R.daily || []))}
+      <h3 class="sub">실패하거나 끝내지 않은 판에서 놓은 강아지 수</h3>
       ${playBars([...(R.placed?.bars || []).map((b) => ({ ...b, label: `${b.label}마리` })), R.placed?.unknown].filter(Boolean), "놓은 강아지")}
       <h3 class="sub">끝난 까닭</h3>${playBars(R.end_reasons, "끝난 까닭")}
       <h3 class="sub">걸린 시간 · 성공한 기록만</h3>${playBars(R.time?.buckets, "걸린 시간")}
@@ -6671,56 +6734,56 @@ function playTab() {
         <tbody>${R.time.by_weekday.map((w) => `<tr><td>${LC_WEEK[w.weekday]}</td><td class="num">${playLink(w.bar, `${LC_WEEK[w.weekday]}요일 성공`)}</td>
           <td class="num">${w.p25 == null ? "—" : fmtDur(w.p25)}</td><td class="num">${w.p50 == null ? "—" : fmtDur(w.p50)}</td>
           <td class="num">${w.p75 == null ? "—" : fmtDur(w.p75)}</td></tr>`).join("")}</tbody></table></div>` : ""}
-      <h3 class="sub">판 크기마다 실수</h3>${playMistakeTable(R.mistakes)}
+      <h3 class="sub">판 크기별 실수</h3>${playMistakeTable(R.mistakes)}
       <h3 class="sub">랭킹에서 빠진 까닭</h3>${R.exclusions?.length ? playBars(R.exclusions, "빠진 까닭") : '<div class="empty">랭킹에서 빠진 기록이 없습니다</div>'}
       <h3 class="sub">인터넷 없이 한 판</h3>${playBars(R.offline, "인터넷 없이")}
       <h3 class="sub">랭킹 보상 지급</h3>${playGrantsView()}
-      <h3 class="sub">몇 시에 시작했나</h3>${playHours(R.hours)}
-      <div class="muted" style="font-size:12px;margin-top:8px">기록전에는 도구와 부활이 없습니다. 날짜마다 순위는 랭킹 메뉴에서 봅니다.</div>`;
+      <h3 class="sub">시작한 시각</h3>${playHours(R.hours)}
+      <div class="muted" style="font-size:12px;margin-top:8px">기록전에는 도구와 부활이 없습니다. 날짜마다 순위는 게임 → 랭킹에서 봅니다.</div>`;
   } else if (CHART_VIEW === "number" || CHART_VIEW === "two_dog") {
     // 122 두 마리는 숫자 퍼즐과 같은 꼴의 보고서다(admin_two_dog_report). 판 크기는 8~10, 놓은 강아지는 0~20마리다.
     body = `
       ${playCards(R.cards, { participants: "참여자" })}
-      <h3 class="sub">날마다 시작 · 성공 · 실패 · 끝내지 않음 · 끝나지 않음</h3>
-      ${dayBars(R.daily || [])}${playDayTable(R.daily || [])}
+      <h3 class="sub">일자별 시작 · 성공 · 실패 · 끝내지 않음 · 끝나지 않음</h3>
+      ${dayBars(R.daily || [])}${fold("play.daytable", "일자별 표", playDayTable(R.daily || []))}
       <div class="muted" style="font-size:12px;margin-top:6px">${CHART_VIEW === "two_dog"
         ? "「끝나지 않음」은 시작했다는 알림만 온 판입니다. 두 마리 랭킹은 한국 날짜로 매일 끊고, 그날 센 판 점수의 합으로 순위를 냅니다."
         : "「끝나지 않음」은 시작했다는 알림만 온 판입니다. 숫자 퍼즐은 날이 지나도 이어 풀 수 있어서 그만둔 것으로 보지 않습니다."}</div>
-      <h3 class="sub">날마다 점수 · 주의 표시 비율</h3>${modeDayStatsView()}
-      <h3 class="sub">판 크기마다 성공한 비율</h3>
+      <h3 class="sub">일자별 점수 · 주의 표시 비율</h3>${modeDayStatsView()}
+      <h3 class="sub">판 크기별 성공한 비율</h3>
       ${(R.sizes || []).length ? `<div class="table-scroll"><table data-z="rows">
         <thead><tr><th>판 크기</th><th class="num">전체</th><th class="num">성공</th><th class="num">성공 비율</th></tr></thead>
         <tbody>${R.sizes.map((z) => `<tr><td>${esc(z.all?.label ?? z.size)}</td><td class="num">${playLink(z.all, `${z.all?.label} 전체`)}</td>
           <td class="num">${playLink(z.cleared, `${z.cleared?.label} 성공`)}</td><td class="num">${pct(Number(z.cleared?.n) || 0, Number(z.all?.n) || 0)}</td></tr>`).join("")}</tbody></table></div>` : ""}
-      <h3 class="sub">어디까지 갔나 · 실패하거나 끝내지 않은 판에서 놓은 강아지 수</h3>
+      <h3 class="sub">실패하거나 끝내지 않은 판에서 놓은 강아지 수</h3>
       ${playBars([...(R.placed?.bars || []).map((b) => ({ ...b, label: `${b.label}마리` })), R.placed?.unknown].filter(Boolean), "놓은 강아지")}
       <h3 class="sub">끝난 까닭</h3>${playBars(R.end_reasons, "끝난 까닭")}
       <h3 class="sub">걸린 시간 · 성공한 판만</h3>${playBars(R.time?.buckets, "걸린 시간")}
-      <h3 class="sub">판 크기마다 실수</h3>${playMistakeTable(R.mistakes)}
+      <h3 class="sub">판 크기별 실수</h3>${playMistakeTable(R.mistakes)}
       <h3 class="sub">도구 · 부활 · 코인 쓴 것</h3>${playBars(R.tools, "도구")}
       <h3 class="sub">랭킹에서 빠짐 · 인터넷 없이 한 판</h3>${playBars(R.exclusions, "빠짐")}
       <h3 class="sub">랭킹 보상 지급</h3>${playGrantsView()}
-      <h3 class="sub">몇 시에 시작했나</h3>${playHours(R.hours)}`;
+      <h3 class="sub">시작한 시각</h3>${playHours(R.hours)}`;
   } else {
     const ev = LIVE_EVENTS.find((e) => String(e.id) === String(PLAY_EVENT));
     body = `
       ${ev ? `<div class="muted" style="font-size:12.5px;margin-bottom:8px">${esc(fmtDateTime(ev.starts_at))} ~ ${esc(fmtDateTime(ev.effective_end))}
         · 결과 공개 끝 ${esc(fmtDateTime(ev.results_until))} · ${LE_STATE[ev.state]?.[0] ?? esc(ev.state)}. 이 화면은 저절로 새로 받지 않습니다. 맨 위 새로고침을 누르세요.</div>` : ""}
       ${playCards(R.cards, { participants: "참여한 사람", avg_boards: "끝난 산책의 평균 판 수", max_boards: "가장 많이 걸은 판 수" })}
-      <h3 class="sub">날마다 참여한 사람 · 산책 시작 · 산책 끝</h3>
-      ${dayBars(R.daily || [])}${playDayTable(R.daily || [])}
-      <h3 class="sub">어디까지 갔나 · 끝난 산책에서 걸은 판 수</h3>${playBars(R.boards, "걸은 판 수")}
+      <h3 class="sub">일자별 참여한 사람 · 산책 시작 · 산책 끝</h3>
+      ${dayBars(R.daily || [])}${fold("play.daytable", "일자별 표", playDayTable(R.daily || []))}
+      <h3 class="sub">끝난 산책에서 걸은 판 수</h3>${playBars(R.boards, "걸은 판 수")}
       <h3 class="sub">끝난 산책의 마지막 판에서 놓은 강아지 수</h3>
       ${playBars([...(R.placed?.bars || []).map((b) => ({ ...b, label: `${b.label}마리` })), R.placed?.unknown].filter(Boolean), "마지막 판 놓은 강아지")}
       <h3 class="sub">끝난 까닭</h3>${playBars(R.end_reasons, "끝난 까닭")}
       <h3 class="sub">산책 길이 · 끝난 산책만</h3>${playBars(R.time?.buckets, "산책 길이")}
       <h3 class="sub">이어 걷기 · 쉼터</h3>${playBars(R.continues, "이어 걷기")}
       <h3 class="sub">도구</h3>${playBars(R.tools, "도구")}
-      <h3 class="sub">판 크기마다 실수</h3>
+      <h3 class="sub">판 크기별 실수</h3>
       <div class="muted" style="font-size:12px;margin-bottom:6px">「판 수」와 「판마다 실수」는 판을 셉니다. 구간 칸의 숫자는 그 크기 판에서 실수가 그만큼 나온 산책의 수입니다.</div>
       ${playMistakeTable(R.mistakes)}
       <h3 class="sub">받지 않은 까닭 · 인터넷 없이 · 주의 표시</h3>${playBars(R.exclusions, "받지 않음 · 주의 표시")}
-      <h3 class="sub">몇 시에 시작했나</h3>${playHours(R.hours)}
+      <h3 class="sub">시작한 시각</h3>${playHours(R.hours)}
       <h3 class="sub">이벤트끼리 견주기 · 산책길과 산책길 두 마리</h3>${eventCompareView()}`;
   }
   return head + subSecs(`play.${CHART_VIEW}`, body) + playRowsTable(labels);
@@ -6762,7 +6825,7 @@ const numOrDash = (v, f = fmt) => (v == null || v === "" ? "—" : f(Number(v)))
 
 /** 숫자·두 마리 날마다 점수와 주의 표시(126 admin_mode_day_stats). */
 function modeDayStatsView() {
-  if (PLAY_DAYSTATS_ERR) return loadFail("날마다 점수를 불러오지 못했습니다.", PLAY_DAYSTATS_ERR, "sql/migrations/126_admin_stats.sql");
+  if (PLAY_DAYSTATS_ERR) return loadFail("일자별 점수를 불러오지 못했습니다.", PLAY_DAYSTATS_ERR, "sql/migrations/126_admin_stats.sql");
   const rows = PLAY_DAYSTATS || [];
   if (!rows.length) return EMPTY_LINE;
   const days = rows.map((r) => String(r.day));
@@ -6792,14 +6855,14 @@ function modeDayStatsView() {
   return `
     <div class="muted" style="font-size:12px;margin-bottom:6px">${esc(note)} 판 평균 점수는 점수에 든 판만 셉니다.</div>
     ${lineChart(days, [
-      { name: "판 평균 점수", color: "#17b3a8", values: rows.map((r) => n(r.avg_score)) },
-      { name: "한 사람 하루 합 가운데 값", color: "#5b4fc4", values: rows.map((r) => n(r.median_day_total)) },
-      { name: "한 사람 하루 합 최고", color: "#d9a441", values: rows.map((r) => n(r.top_day_total)) },
+      { name: "판 평균 점수", color: HUE.teal, values: rows.map((r) => n(r.avg_score)) },
+      { name: "한 사람 하루 합 가운데 값", color: HUE.purple, values: rows.map((r) => n(r.median_day_total)) },
+      { name: "한 사람 하루 합 최고", color: HUE.gold, values: rows.map((r) => n(r.top_day_total)) },
     ])}
     <div class="muted" style="font-size:12px;margin:10px 0 6px">주의 표시 비율과 제외 비율 · 그날 판 가운데 몇 %인지</div>
     ${lineChart(days, [
-      { name: "주의 표시가 붙은 판 %", color: "#d95757", values: rows.map((r) => rate(r.flagged, r.boards)) },
-      { name: "랭킹에서 빠진 판 %", color: "#8a96a3", values: rows.map((r) => rate(r.excluded, r.boards)) },
+      { name: "주의 표시가 붙은 판 %", color: HUE.red, values: rows.map((r) => rate(r.flagged, r.boards)) },
+      { name: "랭킹에서 빠진 판 %", color: HUE.gray, values: rows.map((r) => rate(r.excluded, r.boards)) },
     ])}
     <div class="table-scroll" style="margin-top:8px;max-height:320px;overflow-y:auto"><table data-z="rows cols">
       <thead><tr><th>날짜</th><th class="num">참여자</th><th class="num">판</th><th class="num">성공</th><th class="num">점수에 든 판</th>
@@ -6859,7 +6922,7 @@ function playGrantsView() {
         <td class="num">${fmt(r.people)}</td><td class="num">${fmt(r.coins)}</td><td class="num">${fmt(r.hints)}</td><td class="num">${fmt(r.autos)}</td>
         <td class="num">${fmt(r.claimed)}</td><td class="num">${fmt(r.claimedCoins)}</td><td class="num">${fmt(r.waiting)}</td><td class="num">${fmt(r.expired)}</td>
       </tr>`).join("")}</tbody></table></div>
-    <div class="muted" style="font-size:12px;margin-top:6px">보상을 보낸 날 기준 최근 ${PLAY_DAYS}일입니다. 우편함에서 ${RANK_CLAIM_DAYS}일 안에 받지 않으면 기한 지남이 됩니다. 줄 하나하나는 운영 → 서버 상태의 「최근에 나간 랭킹 보상」에 있습니다.</div>`;
+    <div class="muted" style="font-size:12px;margin-top:6px">보상을 보낸 날 기준 최근 ${PLAY_DAYS}일입니다. 우편함에서 ${RANK_CLAIM_DAYS}일 안에 받지 않으면 기한 지남이 됩니다. 줄 하나하나는 회원 → 보상의 「랭킹 보상」에 있습니다.</div>`;
 }
 
 /** 이벤트끼리 견주기(126 admin_live_event_compare). 산책길과 산책길 두 마리를 나란히 본다. */
@@ -7215,14 +7278,33 @@ function numberPeriodChoices(kind = "number") {
   return out;
 }
 
-/** 시험 계정 표. 랭킹 세 탭 맨 아래에 같은 것을 둔다. */
+/** 오늘 점수 화면을 읽는 법. */
+const rankTodayHelp = () => help("rank.today", `<b>앱 랭킹 화면과 같은 목록입니다.</b> 그 날짜에 점수를 1점 이상 낸 사람만 셉니다.
+      점수가 0인 사람까지 들어 있는 회원 목록과는 인원이 다릅니다.
+      <br>앱은 이 중 <b>100명까지</b> 보여 줍니다. 그보다 아래인 사람은 앱에서 「내 순위 N위」 줄로만 자기 등수를 봅니다.
+      <br>지난 날짜도 정확합니다. 날짜마다 점수를 따로 남기므로, 그 사람이 다음 날 다시 들어와도 지난 날짜의 점수는 그대로 있습니다.
+      ${RANK_SINCE ? `기록은 <b>${RANK_SINCE}</b>부터 있습니다. 그 전 날짜는 1~10등만 회원 → 보상의 「랭킹 보상」 표에 남아 있습니다.` : ""}`);
+
+/**
+ * 순위에 영향을 주는 세 명단의 인원수와 이동 링크. 명단 자체는 회원 → 특별 계정 한 곳에만 있다.
+ * 예전에는 같은 표 셋이 랭킹 탭마다, 회원 목록에 하나가 더 있어 화면이 길고 어디서 푸는지 헷갈렸다.
+ */
+function specialLinks() {
+  const n = (list) => (list === null ? "못 읽음" : `${fmt(list.length)}명`);
+  const blocked = SCORE_BLOCKS === null ? null : SCORE_BLOCKS.filter((b) => b.active);
+  const one = (id, name, list) => `<span class="go-link"${goAttr({ tab: "special", sec: id })}>${name} <b>${n(list)}</b></span>`;
+  return `<div class="sum-strip" style="margin:10px 0">${one("special.test", "시험 계정", TEST_ACCOUNTS)}${
+    one("special.testad", "시험 광고", TEST_AD_ACCOUNTS)}${one("special.blocks", "점수 막은 회원", blocked)}</div>`;
+}
+
+/** 시험 계정 표. 특별 계정 화면에만 둔다. */
 function testAccountsSection() {
   if (TEST_ACCOUNTS === null) {
-    return sec("rank.tests", "시험 계정", loadFail("시험 계정 목록을 불러오지 못했습니다.", "", "sql/migrations/107_admin_records.sql"));
+    return sec("special.test", "시험 계정", loadFail("시험 계정 목록을 불러오지 못했습니다.", "", "sql/migrations/107_admin_records.sql"), { open: true });
   }
-  return sec("rank.tests", `시험 계정 · ${fmt(TEST_ACCOUNTS.length)}명`, `
+  return sec("special.test", "시험 계정", `
     <div class="muted" style="font-size:12.5px;margin-bottom:6px">시험 계정은 오늘 점수, 기록전, 숫자 퍼즐, 두 마리 랭킹과 이벤트 순위에서 빠지고, 푸시를 순위 조건으로 보낼 때도 빠집니다.
-      차트에서는 「시험 계정도 세기」를 켜야 셉니다. 지정은 회원 목록의 「시험 계정으로」 버튼으로 합니다.</div>
+      차트에서는 「시험 계정도 세기」를 켜야 셉니다. 지정은 회원 목록의 「관리」 메뉴에서 「시험 계정으로」로 합니다.</div>
     ${TEST_ACCOUNTS.length ? `<div class="table-scroll"><table>
       <thead><tr><th>닉네임</th><th>까닭</th><th>지정한 때</th><th></th></tr></thead>
       <tbody>${TEST_ACCOUNTS.map((t) => `<tr>
@@ -7230,7 +7312,8 @@ function testAccountsSection() {
         <td class="long">${esc(t.reason || "")}</td>
         <td>${esc(fmtDateTime(t.created_at))}</td>
         <td><button class="ghost sm" data-testoff="${esc(t.profile_id)}" data-name="${esc(t.username || "")}">시험 계정 풀기</button></td>
-      </tr>`).join("")}</tbody></table></div>` : '<div class="empty">시험 계정이 없습니다</div>'}`);
+      </tr>`).join("")}</tbody></table></div>` : '<div class="empty">시험 계정이 없습니다</div>'}`,
+    { open: true, note: `${fmt(TEST_ACCOUNTS.length)}명` });
 }
 
 /**
@@ -7242,18 +7325,19 @@ function testAccountsSection() {
  */
 function testAdAccountsSection() {
   if (TEST_AD_ACCOUNTS === null) {
-    return sec("rank.testads", "시험 광고", loadFail("시험 광고 명단을 불러오지 못했습니다.", "", "sql/migrations/144_admin_test_ad_profiles.sql"));
+    return sec("special.testad", "시험 광고", loadFail("시험 광고 명단을 불러오지 못했습니다.", "", "sql/migrations/144_admin_test_ad_profiles.sql"), { open: true });
   }
-  return sec("rank.testads", `시험 광고 · ${fmt(TEST_AD_ACCOUNTS.length)}명`, `
+  return sec("special.testad", "시험 광고", `
     <div class="muted" style="font-size:12.5px;margin-bottom:6px">이 명단에 있는 회원에게는 <b>구글 테스트 광고</b>가 나옵니다. 눌러도 안전합니다.
       <b>랭킹·이벤트 순위·정산에는 아무 영향이 없습니다.</b> 위 「시험 계정」과 다른 명단입니다.
-      지정은 회원 목록의 「시험 광고로」 버튼으로 하고, 앱에는 1분 안에 닿습니다.</div>
+      지정은 회원 목록의 「관리」 메뉴에서 「시험 광고로」로 하고, 앱에는 1분 안에 닿습니다.</div>
     ${TEST_AD_ACCOUNTS.length ? `<div class="table-scroll"><table>
       <thead><tr><th>닉네임</th><th></th></tr></thead>
       <tbody>${TEST_AD_ACCOUNTS.map((t) => `<tr>
         <td>${t.profile_id ? `<button class="plink" data-member="${esc(t.profile_id)}">${esc(t.username || String(t.profile_id).slice(0, 8))}</button>` : '<span class="muted">탈퇴</span>'}</td>
         <td><button class="ghost sm" data-testadoff="${esc(t.profile_id)}" data-name="${esc(t.username || "")}">시험 광고 풀기</button></td>
-      </tr>`).join("")}</tbody></table></div>` : '<div class="empty">시험 광고 계정이 없습니다</div>'}`);
+      </tr>`).join("")}</tbody></table></div>` : '<div class="empty">시험 광고 계정이 없습니다</div>'}`,
+    { open: true, note: `${fmt(TEST_AD_ACCOUNTS.length)}명` });
 }
 
 /** 점수 막기가 하는 일. 확인창과 표 안내가 같은 말을 쓴다. */
@@ -7263,23 +7347,24 @@ const SCORE_BLOCK_HOW =
   "풀면 막힌 동안 앱에 쌓인 몫을 빼고 그 뒤에 오른 만큼만 받습니다. 막힌 동안 앱이 서버에 닿지 못해 보내지 못한 몫은 가려내지 못합니다.\n" +
   "기록전은 앱에 「기록 확인을 통과하지 못했어요」로 보이고, 숫자 퍼즐과 두 마리는 순위 밖으로 보입니다.\n" +
   "산책길 이벤트는 최고 기록이 오르지 않고, 대전과 협동은 막힌 동안의 판이 전적에 들지 않습니다.\n" +
-  "막기 전에 낸 점수는 그대로 남습니다. 지금 기간 점수까지 빼려면 랭킹 메뉴의 「순위에서 빼기」나 「점수 0으로」를 같이 쓰세요.\n" +
+  "막기 전에 낸 점수는 그대로 남습니다. 지금 기간 점수까지 빼려면 랭킹 화면의 「순위에서 빼기」나 「점수 0으로」를 같이 쓰세요.\n" +
   "점수 0으로는 막은 채로 고친 뒤 푸세요. 풀 때 지금 서버 점수를 기준으로 빼는 몫을 정하므로, 막힌 동안 앱이 점수를 한 번이라도 보냈다면 0이 유지됩니다. 막지 않고 고치면 앱이 다음에 보내는 점수로 다시 덮입니다.\n" +
   "회원이 앱에서 「내 데이터 삭제」를 하면 막기가 풀립니다. 앱이 새 계정으로 다시 시작하는데 서버는 옛 계정과 새 계정을 이을 수 없습니다. 지운 회원의 막기 기록은 「탈퇴」로 남습니다.";
 
 /** 점수 막은 회원 표. 회원 목록 위와 랭킹 세 탭 맨 아래에 같은 것을 둔다. */
 function scoreBlocksSection() {
   if (SCORE_BLOCKS === null) {
-    return sec("players.blocks", "점수 막은 회원", loadFail("점수 막은 회원 목록을 불러오지 못했습니다.", SCORE_BLOCKS_ERR, "sql/migrations/123_score_block.sql"));
+    return sec("special.blocks", "점수 막은 회원", loadFail("점수 막은 회원 목록을 불러오지 못했습니다.", SCORE_BLOCKS_ERR, "sql/migrations/123_score_block.sql"), { open: true });
   }
   const on = SCORE_BLOCKS.filter((b) => b.active), off = SCORE_BLOCKS.filter((b) => !b.active);
   const who = (b) => b.profile_id
     ? `<button class="plink" data-member="${esc(b.profile_id)}">${esc(b.username || String(b.profile_id).slice(0, 8))}</button>`
     : '<span class="muted">탈퇴</span>';
   const by = (email, id) => esc(email || (id ? String(id).slice(0, 8) : ""));
-  return sec("players.blocks", `점수 막은 회원 · ${fmt(on.length)}명`, `
-    <div class="muted" style="font-size:12.5px;margin-bottom:6px;white-space:pre-line">${esc(SCORE_BLOCK_HOW)}
+  return sec("special.blocks", "점수 막은 회원", `
+    <div class="muted" style="font-size:12.5px;margin-bottom:6px">게임은 평소처럼 하고, 막힌 동안 낸 점수만 랭킹에 오르지 않습니다.
       거는 것은 회원 목록의 「관리」 메뉴에서 「점수 막기」로 합니다.</div>
+    ${help("special.blocks", `<span style="white-space:pre-line">${esc(SCORE_BLOCK_HOW)}</span>`, "점수 막기가 하는 일")}
     ${on.length ? `<div class="table-scroll"><table>
       <thead><tr><th>닉네임</th><th>까닭</th><th>건 때</th><th>건 관리자</th><th></th></tr></thead>
       <tbody>${on.map((b) => `<tr>
@@ -7299,7 +7384,7 @@ function scoreBlocksSection() {
         <td class="muted">${by(b.created_by_email, b.created_by)}</td>
         <td class="muted">${by(b.ended_by_email, b.ended_by)}</td>
         <td class="long muted">${esc(b.end_reason || "")}</td>
-      </tr>`).join("")}</tbody></table></div>` : ""}`, { note: `${fmt(on.length)}명` });
+      </tr>`).join("")}</tbody></table></div>` : ""}`, { open: true, note: `${fmt(on.length)}명` });
 }
 
 /** 점수 막기 걸기·풀기. 거는 것은 사유가 필수다(서버 admin_score_block). */
@@ -7381,8 +7466,8 @@ function recordRankingTab() {
   const how = kind === "daily_time"
     ? "그날 오늘의 퍼즐을 빨리 푼 순위입니다. 걸린 시간이 짧은 순이고, 같으면 실수가 적은 순입니다. 매일 한국시간 0시에 마감합니다."
     : kind === "two_dog"
-    ? `두 마리 판 하루 순위입니다. 그날 깬 두 마리 판 점수를 모두 더합니다. 매일 한국시간 0시에 마감하고, 앱에서는 랭킹 「일반」 탭 안에서 한 마리와 바꿔 봅니다.${per ? ` 지금 보는 날: ${esc(numberPeriodLabel(per))}` : ""}`
-    : `숫자 퍼즐 한 기간의 순위입니다. 기간과 랭킹 점수 세는 법은 운영 → 업데이트·게임 설정의 숫자 퍼즐 칸을 따릅니다.${per ? ` 지금 보는 기간: ${esc(numberPeriodLabel(per))}` : ""}`;
+    ? `두 마리 판 하루 순위입니다. 그날 깬 두 마리 판 점수를 모두 더합니다. 매일 한국시간 0시에 마감하고, 앱에서는 랭킹 「일반」 탭 안에서 한 마리와 바꿔 봅니다.`
+    : `숫자 퍼즐 한 기간의 순위입니다. 기간과 랭킹 점수 세는 법은 설정 → 업데이트·게임 설정의 「숫자 퍼즐」 탭을 따릅니다.`;
   const rec = (r) => (kind === "daily_time" ? (r.value == null ? "—" : fmtDur(r.value)) : r.value == null ? "—" : fmt(r.value));
   const pages = Math.max(1, Math.ceil(REC_TOTAL / REC_SIZE));
   const recKey = `rank.rec|${kind}|${REC_PERIOD}|${REC_PAGE}`;
@@ -7403,11 +7488,10 @@ function recordRankingTab() {
       <td>${r.profile_id && r.status !== "excluded" ? `<button class="danger sm" data-rec-exclude="${esc(r.profile_id)}" data-name="${esc(r.username || "")}">순위에서 빼기</button>` : ""}</td>
     </tr>`));
   return `
-    <div class="notice">${how}
-      랭킹이 마감되면 보상이 <b>우편함</b>으로 가고, 보낸 날부터 ${RANK_CLAIM_DAYS}일 안에 받아야 합니다. 아직 보상을 보내기 전인 줄의 「받을 보상」은 지금 보상표로 계산한 예상입니다.</div>
     <div class="toolbar">${pick}
+      ${per && kind !== "daily_time" ? `<span class="muted">지금 보는 ${kind === "two_dog" ? "날" : "기간"} ${esc(numberPeriodLabel(per))}</span>` : ""}
       <div style="flex:1"></div>
-      <button class="ghost sm" id="recStats" title="차트 메뉴에서 이 기간의 판 하나하나를 봅니다">차트로 보기</button>
+      <button class="ghost sm" id="recStats" title="차트에서 이 기간의 판 하나하나를 봅니다">차트로 보기</button>
     </div>
     ${sec(`rank.${kind}.list`, `${esc(label)} 참가자 · ${fmt(REC_TOTAL)}명`, `
     ${REC_ERR ? loadFail("랭킹을 불러오지 못했습니다.", REC_ERR, "sql/migrations/107_admin_records.sql")
@@ -7422,9 +7506,9 @@ function recordRankingTab() {
           <button class="ghost sm" id="recNext" ${REC_PAGE + 1 < pages ? "" : "disabled"}>다음</button></div>` : ""}`
       : '<div class="empty">이 기간에 기록이 없습니다</div>'}`, { open: true })}
     ${sec(`rank.${kind}.reward`, `${esc(label)} 보상`, rankRewardEditor(`rank_rewards_${kind}`, label), { note: rewardNote(`rank_rewards_${kind}`) })}
-    ${testAccountsSection()}
-    ${testAdAccountsSection()}
-    ${scoreBlocksSection()}`;
+    ${help(`rank.${kind}`, `${how}
+      랭킹이 마감되면 보상이 <b>우편함</b>으로 가고, 보낸 날부터 ${RANK_CLAIM_DAYS}일 안에 받아야 합니다. 아직 보상을 보내기 전인 줄의 「받을 보상」은 지금 보상표로 계산한 예상입니다.`)}
+    ${specialLinks()}`;
 }
 
 /** 기록 랭킹 사유 코드의 이름. 107 admin_play_reason_label과 같은 말이다(관리자 제외·서버 확인 안 됨 등 순위 표에 나오는 것만). */
@@ -7456,7 +7540,7 @@ function rankingView(err) {
     `<button class="${RANK_VIEW === k ? "on" : ""}" data-rankview="${k}">${label}</button>`).join("")}</div>`;
   if (RANK_VIEW !== "today") return tabs + recordRankingTab();
   return tabs + rankingTab(err) + sec("rank.today.reward", "오늘 점수 보상", rankRewardEditor("rank_rewards", "오늘 점수"),
-    { note: rewardNote("rank_rewards") }) + testAccountsSection() + testAdAccountsSection() + scoreBlocksSection();
+    { note: rewardNote("rank_rewards") }) + rankTodayHelp() + specialLinks();
 }
 
 // ------------------------------------------------------------------ 설정: 오늘의 퍼즐 기록전 · 숫자 퍼즐 (101·102)
@@ -7497,7 +7581,7 @@ const CFG_EDITORS = {
         tip: "판의 강아지 수 × 이 값이 기준입니다. 예: 600이고 강아지가 8마리면 4.8초보다 빠른 기록을 받지 않습니다." },
       { k: "suspect_ms_per_dog", type: "int", ms: true, label: "의심 표시 기준 · 한 마리당",
         help: "이보다 빠르면 받기는 하고 「빠름」 표시를 붙입니다",
-        tip: "판의 강아지 수 × 이 값이 기준입니다. 예: 1500이고 8마리면 12초보다 빠른 기록에 표시가 붙습니다. 랭킹 메뉴에서 보고 직접 순위에서 뺄 수 있습니다." },
+        tip: "판의 강아지 수 × 이 값이 기준입니다. 예: 1500이고 8마리면 12초보다 빠른 기록에 표시가 붙습니다. 게임 → 랭킹에서 보고 직접 순위에서 뺄 수 있습니다." },
       { k: "min_gap_ms", type: "int", ms: true, label: "강아지를 놓는 최소 간격",
         help: "두 마리를 놓은 간격이 이보다 짧으면 받지 않습니다",
         tip: "사람 손으로는 그렇게 빨리 연달아 놓을 수 없어서, 자동 입력 프로그램을 쓴 것으로 봅니다." },
@@ -7534,7 +7618,7 @@ const CFG_EDITORS = {
       { k: "min_build.android", type: "int", label: "AOS 앱 최소 빌드 번호", help: "이 번호보다 낮은 앱에서 깬 판은 랭킹에 넣지 않습니다", tip: BUILD_TIP },
       { k: "period", type: "select", label: "랭킹 기간", opts: [["week", "매주 · 한국시간 월요일 0시 마감"], ["day", "매일 · 한국시간 0시 마감"]],
         help: "한 랭킹이 이어지는 기간입니다",
-        tip: "기간이 끝나면 순위대로 보상을 우편함으로 보냅니다. 보상표는 랭킹 메뉴의 숫자 퍼즐 탭 아래에 있습니다. "
+        tip: "기간이 끝나면 순위대로 보상을 우편함으로 보냅니다. 보상표는 게임 → 랭킹의 「숫자 퍼즐」 탭 아래에 있습니다. "
           + "기간을 바꾸면 그 순간부터 랭킹을 묶는 열쇠가 달라집니다. 그때까지 쌓인 판은 옛 기간에 남아, 앱에서는 순위가 새로 시작한 것처럼 보입니다. 기간이 끝나는 때에 맞춰 바꾸는 편이 낫습니다." },
       { k: "rank_basis", type: "select", label: "랭킹 점수 세는 법", def: NUMBER_BASIS_DEFAULT, examples: NUMBER_BASIS_EXAMPLES, exampleHead: NUMBER_BASIS_WEEK,
         opts: [["per_size", "① 크기마다 최고점 하나씩"], ["sum", "② 전부 더하기"], ["best_n", "③ 상위 몇 판만 더하기"], ["day_best", "④ 최고점 한 판"]],
@@ -7572,7 +7656,7 @@ const CFG_EDITORS = {
       { k: "period", type: "select", label: "랭킹 기간", def: "day",
         opts: [["day", "매일 · 한국시간 0시 마감"], ["week", "매주 · 한국시간 월요일 0시 마감"]],
         help: "한 랭킹이 이어지는 기간입니다. 비우면 매일입니다",
-        tip: "기간이 끝나면 순위대로 보상을 우편함으로 보냅니다. 보상표는 랭킹 메뉴의 두 마리 쪽에 있습니다. "
+        tip: "기간이 끝나면 순위대로 보상을 우편함으로 보냅니다. 보상표는 게임 → 랭킹의 「두 마리」 탭 아래에 있습니다. "
           + "기간을 바꾸면 그 순간부터 랭킹을 묶는 열쇠가 달라집니다. 그때까지 쌓인 판은 옛 기간에 남아, 앱에서는 순위가 새로 시작한 것처럼 보입니다. 기간이 끝나는 때에 맞춰 바꾸는 편이 낫습니다." },
       { k: "score_pct", type: "int", label: "판 점수 비율 (%)", def: 100,
         help: "100이면 한 마리와 같은 식으로 점수를 셉니다",
@@ -7918,16 +8002,7 @@ async function saveCfgEditor(key) {
 
 function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, cfgErr, serverErr, pushErr, rkErr) {
   const today = kstToday();
-  // 카드 숫자는 서버 집계(092). 못 받았으면 지금 가진 회원 목록으로 센다(예전 방식, 50명까지만 맞다).
-  const active = PLAYERS.filter((p) => p.daily_date === today && (p.daily_score || 0) > 0);
-  const S = SUMMARY || {
-    members: PLAYERS.length, today_players: active.length,
-    today_best: Math.max(0, ...active.map((p) => p.daily_score || 0)),
-    total_best: Math.max(0, ...PLAYERS.map((p) => p.total_score || 0)),
-    supporters: PLAYERS.filter((p) => p.supporter).length,
-    unclaimed_rewards: REWARDS.filter((r) => !r.claimed_at).length,
-  };
-  // 최고점은 사람이 없으면 「—」로 적는다. 아무도 안 한 날의 최고점 0은 0점을 낸 사람이 있는 것처럼 읽힌다.
+  const [pageGroup, pageTitle] = pageName(TAB);
 
   $("#app").innerHTML = `
     <div class="head">
@@ -7940,14 +8015,9 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
       <button class="ghost" id="logout">로그아웃</button>
     </div>
     ${warn ? `<div class="notice">${esc(warn)}</div>` : ""}
-    <div class="cards">
-      <div class="card click"${goAttr({ tab: "players", filter: { exclude_test: true }, label: "전체 회원 · 시험 계정 뺌" })}><div class="label">전체 회원</div><div class="value">${fmt(S.members)}</div></div>
-      <div class="card click"${goAttr({ tab: "players", filter: { today_mode: "any" }, label: "오늘 판을 깬 사람" })}><div class="label">오늘 판을 깬 사람${infoTip(TIP_BOARD_CLEAR)}</div><div class="value">${fmt(S.today_players)}</div>${boardClearByMode(S.today_players_by_mode)}</div>
-      <div class="card click"${goAttr({ tab: "players", filter: { today_mode: "level" }, label: "오늘 판을 깬 사람 · 레벨", sort: "daily" })}><div class="label">오늘 최고 점수</div><div class="value">${Number(S.today_best) > 0 ? fmt(S.today_best) : "—"}</div></div>
-      <div class="card click" data-z${goAttr({ tab: "purchases" })}><div class="label">응원 상품을 산 사람</div><div class="value">${fmt(S.supporters)}</div></div>
-      <div class="card click" data-z${goAttr({ tab: "rewards" })}><div class="label">${esc(unclaimedLabel())}${server114() ? infoTip(UNCLAIMED_TIP_114) : ""}</div><div class="value">${fmt(S.unclaimed_rewards)}</div>${server114()
-        ? `<div class="muted" style="font-size:11.5px">선물 ${fmt(S.unclaimed_gifts)} · <span class="go-link"${goAttr({ tab: "rewards", sec: "rewards.grants" })}>랭킹 ${fmt(S.unclaimed_rank)}</span></div>` : ""}</div>
-    </div>
+    <div class="page-head"><h2>${pageGroup ? `<span class="muted">${pageGroup} ›</span> ` : ""}${pageTitle}</h2>
+      <span class="muted page-desc">${PAGE_DESC[TAB] || ""}</span></div>
+    ${TAB === "charts" ? "" : summaryStrip()}
 
     ${TAB === "players" ? `
       <div class="toolbar">
@@ -7976,18 +8046,22 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
         <button class="sm" id="grantAll">모든 회원에게 보상 주기</button>
         <button class="sm" id="pushSelected" title="체크한 회원에게 보낼 푸시 창을 엽니다">체크한 회원에게 푸시${SELECTED.size ? ` (${SELECTED.size})` : ""}</button>
         <button class="danger sm" id="delSelected">체크한 회원 삭제${SELECTED.size ? ` (${SELECTED.size})` : ""}</button>
+      </div>
+      ${specialLinks()}
+      <div id="ptable">${playersTable()}</div>
+      ${sec("players.countries", "나라별 회원 수", countryCountsTable())}
+      ${dangerSec("모든 회원 초기화", `
+      <div class="muted" style="font-size:12.5px;margin-bottom:6px">체크한 회원이 아니라 <b>모든 회원</b>에게 적용됩니다. 누르면 한 번 더 묻습니다.</div>
+      <div class="toolbar">
         <button class="danger sm" id="resetAll" title="모든 회원의 점수나 대전 기록을 지웁니다">전체 점수 초기화</button>
         <button class="danger sm" id="resetAllGames" title="모든 회원의 레벨, 코인, 아이템을 처음으로 돌립니다">전체 게임 초기화</button>
         <button class="ghost sm" id="cancelResets" title="아직 앱을 안 켜서 적용 안 된 게임 초기화 요청을 거둡니다">게임 초기화 요청 거두기</button>
-      </div>
-      ${sec("players.countries", "나라별 회원 수", countryCountsTable())}
-      ${scoreBlocksSection()}
-      <div id="ptable">${playersTable()}</div>` : ""}
+      </div>`)}` : ""}
     ${TAB === "charts" ? chartsView(statsErr) : ""}
     ${TAB === "ranking" ? rankingView(rkErr) : ""}
     ${TAB === "liveevents" ? liveEventsTab() : ""}
     ${TAB === "events" ? eventsTable(eventsErr) : ""}
-    ${TAB === "rewards" ? rewardsTable() + rewardsGrantsSection() : ""}
+    ${TAB === "rewards" ? panes("rewards", [["given", "관리자가 준 보상", rewardsTable()], ["rank", "랭킹 보상", rewardsGrantsSection()]]) : ""}
     ${TAB === "purchases" ? purchasesTab(payErr) : ""}
     ${TAB === "admob" ? admobTab(ADMOB_ERR) : ""}
     ${TAB === "store" ? storeTab() : ""}
@@ -8160,15 +8234,6 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
                               arg: { from: range[0], to: range[1], include_test: PLAY_TEST } } : null;
       refresh();
     };
-    document.querySelectorAll("[data-testoff]").forEach((b) => {
-      b.onclick = () => setTestAccount(b.dataset.testoff, false, b.dataset.name);
-    });
-    document.querySelectorAll("[data-testadoff]").forEach((b) => {
-      b.onclick = () => setTestAdProfile(b.dataset.testadoff, false, b.dataset.name);
-    });
-    document.querySelectorAll("[data-blockoff]").forEach((b) => {
-      b.onclick = () => setScoreBlock(b.dataset.blockoff, false, b.dataset.name);
-    });
     bindTierEditors();
   }
 
@@ -8238,16 +8303,6 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
       QUERY = ""; PLAYER_PAGE = 0; TAB = "players";
       refresh();
     };
-  }
-
-  if (TAB === "server") {
-    if ($("#winnerDays")) {
-      $("#winnerDays").onchange = async (e) => {
-        WINNER_DAYS = Number(e.target.value) || 14;
-        await loadServer();
-        render(warn, eventsErr);
-      };
-    }
   }
 
   if (TAB === "update" && $("#saveVersions")) {
@@ -8327,8 +8382,8 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
     document.querySelectorAll("[data-hourpush]").forEach((b) => {
       b.onclick = async () => {
         PUSH_HOUR_MSG = Number(b.dataset.hourpush);
+        GO_SCROLL = { sec: "push.hours" };   // 다시 그린 뒤 그 칸을 펴고 내려간다
         await reloadPush();
-        $("#pushHours")?.scrollIntoView({ behavior: "smooth" });
       };
     });
     document.querySelectorAll("[data-editpush]").forEach((b) => {
@@ -8341,6 +8396,11 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
   }
 
   if (TAB === "rewards") {
+    if ($("#winnerDays")) $("#winnerDays").onchange = async (e) => {
+      WINNER_DAYS = Number(e.target.value) || 14;
+      await loadGrants();
+      render(warn, eventsErr);
+    };
     document.querySelectorAll("[data-bview]").forEach((b) => {
       // 화면만 갈아 끼운다 — 같은 BATCHES를 다시 나누는 것뿐이라 서버를 부를 이유가 없다.
       b.onclick = () => { BATCH_VIEW = b.dataset.bview; OPEN_BATCH = null; BATCH_MEMBERS = []; render(); };
@@ -8378,14 +8438,17 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
       b.onclick = async () => { VISIT_DAY = b.dataset.visitday; await refresh(); };
     });
   }
-  if (TAB === "admins" || TAB === "special") {
+  if (TAB === "admins") {
     document.querySelectorAll("[data-adminadd]").forEach((b) => { b.onclick = () => addAdmin(); });
     document.querySelectorAll("[data-adminoff]").forEach((b) => {
       b.onclick = () => removeAdmin(b.dataset.adminoff);
     });
   }
-  // 특별 계정 화면의 「빼기」 둘. 랭킹 탭의 같은 단추와 같은 이름을 쓴다.
+  // 특별 계정 화면의 풀기 단추 셋. 명단은 이 화면에만 있다.
   if (TAB === "special") {
+    document.querySelectorAll("[data-blockoff]").forEach((b) => {
+      b.onclick = () => setScoreBlock(b.dataset.blockoff, false, b.dataset.name);
+    });
     document.querySelectorAll("[data-testoff]").forEach((b) => {
       b.onclick = () => setTestAccount(b.dataset.testoff, false, b.dataset.name);
     });
@@ -8404,9 +8467,6 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
   }
 
   if (TAB === "players") {
-    document.querySelectorAll("[data-blockoff]").forEach((b) => {
-      b.onclick = () => setScoreBlock(b.dataset.blockoff, false, b.dataset.name);
-    });
     $("#sort").value = SORT;
     // 한 군데로 모은다 — 선택 상자·방향 단추·표 머리글이 같은 길을 쓴다.
     const applySort = async (key, desc) => {
@@ -8662,13 +8722,13 @@ async function boot() {
   // 랭킹 보상도 보상 탭에서 같이 본다(사용자 요청, 2026-10-18). 랭킹 탭과 같은 자료다.
   // 「보상」을 찾는 사람이 랭킹 탭까지 가야 하는 것이 어색했다.
   if (TAB === "rewards") {
-    GRANTS = await rpc("admin_rank_grants", { p_days: WINNER_DAYS }).catch(() => null);
+    await loadGrants();
   }
   if (TAB === "pass") await loadPassAdmin();
   if (TAB === "admins") await loadAdmins();
   if (TAB === "visitors") await loadVisitors();
   // 특별 계정 화면은 세 명단을 한자리에 그린다. 셋 다 받아야 한다.
-  if (TAB === "special") { await loadAdmins(); await loadTestAccounts(); }
+  if (TAB === "special") { await loadTestAccounts(); await loadScoreBlocks(); }
   const aerr = TAB === "audit" ? await loadAudit().catch((e) => e) : null;
   const vserr = TAB === "versus" ? await loadVersus() : null;
   // 설정 탭도 개별 사건 표를 그린다. 이 목록을 안 가져오면 versusEventsTable이 「장난 정의가 없습니다」로 잘못 알린다.
@@ -8680,9 +8740,9 @@ async function boot() {
   const sverr = TAB === "server" ? await loadServer() : null;
   const rkerr = TAB === "ranking" && RANK_VIEW === "today" ? await loadRanking() : null;
   if (TAB === "ranking" && RANK_VIEW !== "today") await loadRecordRanking();
-  // 시험 계정은 회원 목록(알약·버튼)과 랭킹 메뉴(맨 아래 표)가 쓴다.
+  // 시험 계정은 회원 목록(알약·버튼)과, 두 화면의 인원수 줄(specialLinks)이 쓴다.
   if (TAB === "players" || TAB === "ranking") await loadTestAccounts();
-  // 점수 막기도 회원 목록(알약·메뉴·표)과 랭킹 메뉴(맨 아래 표)가 쓴다.
+  // 점수 막기도 회원 목록(알약·메뉴)과 두 화면의 인원수 줄이 쓴다.
   if (TAB === "players" || TAB === "ranking") await loadScoreBlocks();
   if (TAB === "liveevents" && LE_OPEN != null) await loadLiveRanking();
   const pusherr = TAB === "push" ? await loadPush() : null;
