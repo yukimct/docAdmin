@@ -1577,7 +1577,7 @@ function storeTab() {
   const day = (r) => String(r.day);
   const cards = [
     ["어제", salesSum(SALES.filter((r) => day(r) === kstDate(-1))), "App Store는 하루 늦게 채워집니다"],
-    ["최근 7일", salesSum(SALES.filter((r) => day(r) >= kstDate(-7))), ""],
+    ["최근 7일", salesSum(SALES.filter((r) => day(r) >= kstDate(-6))), "오늘 포함"],
     ["이번 달", salesSum(SALES.filter((r) => day(r).startsWith(month))), month],
     ["지난달", salesSum(SALES.filter((r) => day(r).startsWith(prevMonth))), prevMonth],
     ["전체", salesSum(SALES), ""],
@@ -3980,9 +3980,6 @@ function updateTab(err) {
     <div class="muted" style="font-size:12.5px;margin-top:6px">숫자는 빌드 번호입니다. 예: 1.6.1은 55${infoTip("빌드 번호는 앱을 스토어에 올릴 때마다 하나씩 붙는 숫자입니다. 사람이 읽는 1.5.1 같은 버전과 따로 셉니다.")}</div>
     <div class="toolbar save-bar"><button class="sm" id="saveVersions">저장</button></div>
     </div>
-    <div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">1.5.0을 낼 때 할 일: 새 앱이 충분히 퍼지면 최소 빌드를 올려 1.4.4에 남은 오늘의 퍼즐 도구 사용 길을 닫습니다.
-      이벤트 번호가 여섯 자리가 되기 전에도 올립니다.</div>
-
     `) + pane("maint", `
     <h2>점검 모드</h2>
     ${maintenanceBanner()}
@@ -4555,6 +4552,72 @@ async function removeAdmin(id) {
   await act(() => rpc("admin_admin_remove", { p_user: id }), refresh);
 }
 
+/**
+ * 월간 패스 설정(app_config monthly_pass)의 두 값을 화면에서 고친다. 켜기와 값이다.
+ * 같은 줄에 레벨 표 49개와 보상 50줄이 들어 있고 admin_set_config는 줄을 통째로 바꾼다.
+ * 그래서 저장 직전에 서버 값을 새로 읽고, 두 표가 온전할 때만 나머지를 그대로 얹어 보낸다.
+ */
+const PASS_PRICE_MAX = 1000000;
+const passCfgOk = (c) => Array.isArray(c?.level_scores) && c.level_scores.length === 49
+                      && Array.isArray(c?.rewards) && c.rewards.length === 50;
+
+function passSwitch() {
+  const c = CONFIG?.monthly_pass;
+  if (!passCfgOk(c)) {
+    return `<div class="notice">월간 패스 설정을 온전히 읽지 못해 값과 켜기를 고칠 수 없습니다. 새로고침해도 그대로면 개발 담당에게 알려 주세요.</div>`;
+  }
+  const on = c.enabled === true;
+  return `
+    <div class="toolbar">
+      <span><b>월간 패스</b></span>
+      <label class="tgl">
+        <input type="checkbox" id="passOn" ${on ? "checked" : ""}>
+        <span class="tgl-track"><span class="tgl-thumb"></span></span>
+        <b class="tgl-state" style="color:${on ? "var(--accent)" : "var(--dim)"}">${on ? "켜짐" : "꺼짐"}</b>
+      </label>
+      <label>값 <input type="number" id="passPrice" min="1" max="${PASS_PRICE_MAX}" step="1" value="${esc(String(c.price ?? ""))}" style="width:110px"> 코인</label>
+      <button class="sm" id="passPriceSave">값 저장</button>
+      <span class="muted" style="font-size:12.5px">끄면 앱에서 패스가 안 보입니다. 켜도 이번 달 패스가 파는 중이어야 보입니다.</span>
+    </div>`;
+}
+
+/** 서버의 지금 설정 위에 바꿀 값만 얹어 저장한다. 저장했으면 true. */
+async function savePassConfig(change) {
+  let ok = false;
+  await act(async () => {
+    await loadConfig();
+    const cur = CONFIG?.monthly_pass;
+    if (!passCfgOk(cur)) throw new Error("서버의 월간 패스 설정을 온전히 읽지 못해 저장하지 않았습니다");
+    await rpc("admin_set_config", { p_key: "monthly_pass", p_value: { ...cur, ...change } });
+    ok = true;
+  }, refresh);
+  return ok;
+}
+
+async function togglePass() {
+  const next = CONFIG?.monthly_pass?.enabled !== true;
+  const now = kstToday().slice(0, 7);
+  const ready = PASS_MONTHS.some((m) => m.month === now && m.on_sale);
+  if (!confirm(next
+    ? `월간 패스를 켭니다.\n\n${ready ? `${now} 패스가 파는 중이라 사용자에게 바로 보입니다.`
+                                    : `${now} 패스가 파는 중이 아니라 아직은 보이지 않습니다.`}\n값은 ${fmt(CONFIG.monthly_pass.price)}코인입니다.`
+    : "월간 패스를 끕니다.\n\n앱에서 패스가 사라집니다. 이미 산 사람에게도 보이지 않습니다.")) return false;
+  return savePassConfig({ enabled: next });
+}
+
+async function savePassPrice() {
+  const raw = $("#passPrice").value.trim();
+  const price = Number(raw);
+  if (!/^[0-9]+$/.test(raw) || price < 1 || price > PASS_PRICE_MAX) {
+    alert(`값은 1부터 ${fmt(PASS_PRICE_MAX)} 사이의 숫자로 적어 주세요`);
+    return;
+  }
+  const old = CONFIG?.monthly_pass?.price;
+  if (price === old) { alert("지금 값과 같습니다"); return; }
+  if (!confirm(`월간 패스 값을 바꿉니다.\n\n${fmt(old)}코인에서 ${fmt(price)}코인으로 바뀝니다.\n이미 산 사람의 코인은 그대로입니다.`)) return;
+  await savePassConfig({ price });
+}
+
 function passTab() {
   if (PASS_ERR) return loadFail("월간 패스 자료를 불러오지 못했습니다.", PASS_ERR,
                                 "131_monthly_pass.sql · 134_admin_pass_read.sql");
@@ -4611,10 +4674,10 @@ function passTab() {
     <div style="margin-top:10px"><button class="ghost sm" data-passedit="">새 달 만들기</button></div>`;
 
   const note = `<div class="muted" style="font-size:12.5px;margin-bottom:var(--gap)">
-    앱은 <b>파는 중</b>인 이번 달 패스만 봅니다. 값과 켜기는 서버 설정 monthly_pass에 있고, 이 관리자 화면에는 고치는 칸이 없습니다.
+    앱은 <b>파는 중</b>인 이번 달 패스만 봅니다.
     <b>그달이 시작된 뒤에는 한정 강아지와 테마를 바꿀 수 없습니다.</b> 이미 받은 사람과 다른 것을 주게 됩니다.</div>`;
 
-  return note
+  return passSwitch() + note
     + sec("pass.months", "달마다 파는 패스", months, { open: true, note: `${fmt(PASS_MONTHS.length)}달` })
     + sec("pass.themes", "판 색 테마", themes, { open: true, note: `${fmt(PASS_THEMES.length)}개` });
 }
@@ -4631,6 +4694,7 @@ async function loadPassAdmin() {
       rpc("admin_board_themes", {}),
       rpc("admin_passes", {}),
       rpc("admin_pass_stats", {}).catch(() => []),
+      loadConfig(),   // 값과 켜기는 app_config에 있다
     ]);
     PASS_THEMES = themes || [];
     PASS_MONTHS = months || [];
@@ -5617,12 +5681,13 @@ function playersTable() {
         })()}</td>
         <td class="fit">${appVersionCell(p.id)}</td>
         <td class="fit">${countryCell(p.id)}</td>
-        <td class="muted wrap">${fmtDate(p.daily_date)}
-          ${p.coins_at ? `<div class="muted" style="font-size:11px">마지막 접속 ${
-            // daily_date와 같은 날이면 시:분만, 다른 날이면 날짜까지 적는다.
+        <td class="muted" style="white-space:nowrap">${fmtDate(p.daily_date)}
+          ${p.coins_at ? `<div class="muted" style="font-size:11px" title="마지막 접속 ${fmtDateTime(p.coins_at)}">접속 ${
+            // daily_date와 같은 날이면 시:분만, 다른 날이면 월-일까지 적는다.
             fmtDate(p.coins_at) === fmtDate(p.daily_date) ? fmtTime(p.coins_at)
-                                                          : fmtDateTime(p.coins_at)}</div>` : ""}</td>
-        <td class="muted wrap">${fmtDateTime(p.created_at)}</td>
+                                                          : fmtDateTime(p.coins_at).slice(5)}</div>` : ""}</td>
+        <td class="muted" style="white-space:nowrap">${fmtDate(p.created_at)}
+          <div class="muted" style="font-size:11px">${fmtTime(p.created_at)}</div></td>
         <td class="c fit">${REACH === null ? '<span class="muted" title="푸시를 받을 수 있는 회원 목록을 못 읽었습니다">?</span>'
           : REACH[p.id] ? `<span class="pill today" title="알림 켠 날 ${esc(fmtDate(REACH[p.id].consented_at))} · 휴대폰 ${REACH[p.id].devices}대">받음</span>`
                           : '<span class="muted" title="광고성 알림을 켜지 않았거나, 켠 지 2년이 지났거나, 알림 받을 휴대폰이 등록되어 있지 않습니다">—</span>'}</td>
@@ -8458,6 +8523,10 @@ function render(warn, eventsErr, statsErr, noticesErr, payErr, auditErr, vsErr, 
   }
 
   if (TAB === "pass") {
+    const passEl = $("#passOn");
+    // 취소하면 누르기 전 모양으로 되돌린다.
+    if (passEl) passEl.onchange = async () => { if (!(await togglePass())) passEl.checked = !passEl.checked; };
+    if ($("#passPriceSave")) $("#passPriceSave").onclick = savePassPrice;
     document.querySelectorAll("[data-themeedit]").forEach((b) => {
       b.onclick = () => editTheme(b.dataset.themeedit);
     });
